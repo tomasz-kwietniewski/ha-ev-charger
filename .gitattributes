@@ -1,0 +1,9 @@
+# Wymuś końce linii LF dla plików trafiających na Linux/Synology NAS (HA + AppDaemon),
+# żeby skrypty powłoki (deploy.sh, szambo_zapis.sh) nie wymagały ręcznego `tr -d '\r'`.
+* text=auto
+*.sh text eol=lf
+*.py text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+*.md text eol=lf

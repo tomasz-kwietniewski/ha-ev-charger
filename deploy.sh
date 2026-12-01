@@ -196,10 +196,14 @@ step "[6/6] Verifying..."
 
 LOG=$(rc "ha apps logs ${ADDON_SLUG} 2>&1 | tail -80" || true)
 
+# Wytnij log dopiero OD ostatniego uruchomienia po restarcie — inaczej stary
+# ERROR sprzed wdrożenia w ostatnich 80 liniach dawał fałszywy alarm awarii.
+BOOT_LOG=$(printf '%s\n' "$LOG" | awk '/EV Charger Control startuje/{buf=""} {buf = buf $0 "\n"} END{printf "%s", buf}')
+
 SUCCESS=false
 HAS_ERROR=false
-echo "$LOG" | grep -q  "EV Charger Control startuje" && SUCCESS=true   || true
-echo "$LOG" | grep -qE "ERROR|Traceback"              && HAS_ERROR=true || true
+echo "$LOG"      | grep -q  "EV Charger Control startuje" && SUCCESS=true   || true
+echo "$BOOT_LOG" | grep -qE "ERROR|Traceback"              && HAS_ERROR=true || true
 
 # ── Rollback function ─────────────────────────────────────────────────────────
 do_rollback() {
@@ -236,14 +240,21 @@ else
     printf "\n--- Last 30 log lines ---\n"
     echo "$LOG" | tail -30
     printf "─────────────────────────────────────────\n\n"
+    if [[ "$FORCE" == true || ! -t 0 ]]; then
+        err "Non-interactive/--force mode: skipping rollback prompt (exit 1)."
+        info "To inspect logs: ssh ${SSH_HOST} 'ha apps logs ${ADDON_SLUG} | tail -50'"
+        info "Backup preserved at: ${BACKUP_PATH}"
+        exit 1
+    fi
     printf "${BOLD}Rollback to previous version? [Y/n]${NC} "
-    read -r rollback_answer || true
+    read -r rollback_answer || rollback_answer="n"
     if [[ "${rollback_answer:-}" != "n" && "${rollback_answer:-}" != "N" ]]; then
         do_rollback
     else
         info "Rollback skipped."
         info "To check logs: ssh ${SSH_HOST} 'ha apps logs ${ADDON_SLUG} | tail -50'"
     fi
+    exit 1
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────

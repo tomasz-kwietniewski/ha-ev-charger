@@ -77,11 +77,15 @@ AUTOMATION_PV_NEW = {
                   "above": 90, "for": {"minutes": 5}}],
     "conditions": [{"condition": "numeric_state", "entity_id": "sensor.sofar_logger_pv_power",
                     "above": 2000}],
-    "actions": [{"action": "notify.mobile_app_tomek_oneplus_12", "data": {
-        "title": "☀️ Możesz ładować auto!",
-        "message": "Bateria: {{ states('sensor.sofar_logger_battery') }}% PV: "
-                   "{{ states('sensor.sofar_logger_pv_power') | int(0) }} W "
-                   "Podłącz samochód - są nadwyżki ze słońca!\n"}}],
+    "actions": [{"action": "script.powiadomienie", "data": {
+        "tytul": "☀️ Możesz ładować auto!",
+        "tresc": "Bateria: {{ states('sensor.sofar_logger_battery') }}% PV: "
+                 "{{ states('sensor.sofar_logger_pv_power') | int(0) }} W "
+                 "Podłącz samochód - są nadwyżki ze słońca!",
+        "odbiorcy": ["mobile_app_tomek_vivo_x300_pro"],
+        "tag": "ev_nadwyzki",
+        "kanal": "Ładowarka EV",
+        "ikona": "mdi:solar-power"}}],
     "mode": "single",
 }
 
@@ -263,7 +267,7 @@ def plan(cur):
           AUTOMATION_PV_NEW["triggers"][0]["entity_id"])
     print("   warunek PV: >", cur["automation_pv"]["conditions"][0]["above"], "(kW) ->",
           AUTOMATION_PV_NEW["conditions"][0]["above"], "(W)")
-    print("   treść:", render(AUTOMATION_PV_NEW["actions"][0]["data"]["message"]).strip())
+    print("   treść:", render(AUTOMATION_PV_NEW["actions"][0]["data"]["tresc"]).strip())
 
     print("== Helpery-szablony:")
     for eid, opts in cur["templates"].items():

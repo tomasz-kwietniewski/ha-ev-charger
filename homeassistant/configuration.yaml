@@ -31,7 +31,8 @@ recorder:
       - sensor.sofar_logger_battery
       - sensor.ev_energia_miesiac
       - sensor.ev_energia_lacznie
-      - sensor.ev_historia_miesieczna
+      # sensor.ev_historia_miesieczna pominięty celowo: źródłem prawdy jest
+      # ev_charger_data.json, a 120 miesięcy w atrybutach przekracza limit 16 KB recordera.
       - sensor.ev_moc_ladowania
       - sensor.ev_prad_ladowania
       - sensor.ev_energia_sesja
@@ -65,6 +66,8 @@ sensor:
   - platform: rest
     name: szambo
     resource: http://192.168.50.234/state
+    scan_interval: 300
+    timeout: 15
     value_template: "{{ value_json.sensors[0].id }}"
     json_attributes_path: "$.sensors.0"
     json_attributes:
@@ -79,7 +82,7 @@ sensor:
 
 # Trwała historia szamba (automatyzacja szambo_historia, plik /config/szambo_historia.csv)
 shell_command:
-  szambo_zapis: "/bin/sh /config/szambo_zapis.sh '{{ linia }}'"
+  szambo_zapis: "/bin/sh /config/szambo_zapis.sh '{{ linia | replace(\"'\", \"\") }}'"
 
 # Podsumowanie historii szamba (wywozy, cykle, koszty) dla karty na dashboardzie
 command_line:
@@ -154,6 +157,7 @@ template:
       - name: "Bateria"
         default_entity_id: sensor.bat
         state: "{{ state_attr('sensor.szambo', 'bat') | float(0) }}"
+        availability: "{{ state_attr('sensor.szambo', 'bat') is number }}"
         unit_of_measurement: "%"
         device_class: battery
 
@@ -167,6 +171,7 @@ template:
       - name: "Ostatni odczyt"
         default_entity_id: sensor.lstread_ts
         state: "{{ state_attr('sensor.szambo', 'lstRead') }}"
+        availability: "{{ as_timestamp(state_attr('sensor.szambo', 'lstRead'), none) is number }}"
         device_class: timestamp
 
       - name: "Minuty od odczytu"
@@ -233,6 +238,7 @@ template:
           {% elif m == 'WINTER_NIGHT' %}Tania strefa G12W (zima)
           {% elif m == 'GRID_LIMIT' %}Wstrzymane - przylacze pelne
           {% elif m == 'CAR_FULL' %}Auto naladowane
+          {% elif m == 'EPS_BACKUP' %}Brak sieci - dom na magazynie
           {% elif m == 'MANUAL' %}Ręcznie (Smart Life)
           {% elif m == 'IDLE' %}Oczekiwanie
           {% elif m == 'OFFLINE' %}Ladowarka offline
@@ -247,79 +253,82 @@ template:
           {% elif m == 'WINTER_NIGHT' %}mdi:weather-night
           {% elif m == 'GRID_LIMIT' %}mdi:transmission-tower-off
           {% elif m == 'CAR_FULL' %}mdi:battery-check
+          {% elif m == 'EPS_BACKUP' %}mdi:home-battery
           {% elif m == 'MANUAL' %}mdi:hand-back-right
           {% else %}mdi:car-electric
           {% endif %}
 
-      # Guard: po restarcie HA input_text.ev_data bywa puste/unknown zanim
-      # AppDaemon zdazy je zapisac - from_json na takim stanie wywala template.
+      # availability zamiast fallbacku na 0: po restarcie HA input_text.ev_data bywa
+      # puste/unknown zanim AppDaemon je zapisze — zero przy total_increasing
+      # wygenerowałoby fałszywy skok licznika w panelu Energia.
       - name: "EV Moc Ladowania"
         unique_id: ev_moc_ladowania
-        state: >
-          {% set d = states('input_text.ev_data') %}
-          {% if d and d.startswith('{') %}{{ (((d | from_json).power | default(0)) | float / 1000) | round(2) }}{% else %}0{% endif %}
+        availability: "{{ states('input_text.ev_data').startswith('{') }}"
+        state: "{{ (((states('input_text.ev_data') | from_json).power | default(0)) | float / 1000) | round(2) }}"
         unit_of_measurement: "kW"
+        device_class: power
+        state_class: measurement
         icon: mdi:lightning-bolt
 
       - name: "EV Prad Ladowania"
         unique_id: ev_prad_ladowania
-        state: >
-          {% set d = states('input_text.ev_data') %}
-          {% if d and d.startswith('{') %}{{ (d | from_json).current | default(0) }}{% else %}0{% endif %}
+        availability: "{{ states('input_text.ev_data').startswith('{') }}"
+        state: "{{ (states('input_text.ev_data') | from_json).current | default(0) }}"
         unit_of_measurement: "A"
+        device_class: current
+        state_class: measurement
         icon: mdi:current-ac
 
       - name: "EV Energia Sesja"
         unique_id: ev_energia_sesja
-        state: >
-          {% set d = states('input_text.ev_data') %}
-          {% if d and d.startswith('{') %}{{ (d | from_json).session | default(0) }}{% else %}0{% endif %}
+        availability: "{{ states('input_text.ev_data').startswith('{') }}"
+        state: "{{ (states('input_text.ev_data') | from_json).session | default(0) }}"
         unit_of_measurement: "kWh"
         device_class: energy
+        state_class: total
         icon: mdi:battery-charging-outline
 
       - name: "EV Energia Miesiac"
         unique_id: ev_energia_miesiac
-        state: >
-          {% set d = states('input_text.ev_data') %}
-          {% if d and d.startswith('{') %}{{ (d | from_json).month | default(0) }}{% else %}0{% endif %}
+        availability: "{{ states('input_text.ev_data').startswith('{') }}"
+        state: "{{ (states('input_text.ev_data') | from_json).month | default(0) }}"
         unit_of_measurement: "kWh"
         device_class: energy
+        state_class: total_increasing
         icon: mdi:calendar-month
 
       - name: "EV Energia Lacznie"
         unique_id: ev_energia_lacznie
-        state: >
-          {% set d = states('input_text.ev_data') %}
-          {% if d and d.startswith('{') %}{{ (d | from_json).total | default(0) }}{% else %}0{% endif %}
+        availability: "{{ states('input_text.ev_data').startswith('{') }}"
+        state: "{{ (states('input_text.ev_data') | from_json).total | default(0) }}"
         unit_of_measurement: "kWh"
         device_class: energy
+        state_class: total_increasing
         icon: mdi:counter
 
-      # Samowystarczalność dziś (dane z Sofara)
-      # = (zużycie domu dziś - pobrano z sieci dziś) / zużycie domu dziś * 100%
+      # Samowystarczalność dziś (dane z Sofara), ograniczona do 0–100%
+      # (zimą przy ładowaniu magazynu z sieci import bywa większy niż zużycie domu).
       - name: "Samowystarczalnosc Dzis"
         unique_id: samowystarczalnosc_dzis
         state: >
           {% set zuzycie = states('sensor.sofar_logger_today_load_consumption') | float(0) %}
           {% set import = states('sensor.sofar_logger_today_energy_import') | float(0) %}
           {% if zuzycie > 0 %}
-            {{ ((zuzycie - import) / zuzycie * 100) | round(1) }}
+            {{ ([0, [100, (zuzycie - import) / zuzycie * 100] | min] | max) | round(1) }}
           {% else %}
             0
           {% endif %}
         unit_of_measurement: "%"
         icon: mdi:home-percent
 
-      # Samowystarczalność miesiąc (dane z Sofara)
-      # = (zużycie domu - pobrano z sieci) / zużycie domu * 100%
+      # Samowystarczalność miesiąc (dane z Sofara), ograniczona do 0–100%
       - name: "Samowystarczalnosc Miesiac"
         unique_id: samowystarczalnosc_miesiac
         state: >
           {% set zuzycie = states('sensor.zuzycie_domu_miesiac') | float(0) %}
           {% set import = states('sensor.import_z_sieci_miesiac') | float(0) %}
           {% if zuzycie > 0 %}
-            {{ ((zuzycie - import) / zuzycie * 100) | round(1) }}
+            {{ ([0, [100, (zuzycie - import) / zuzycie * 100] | min] | max) | round(1) }}
           {% else %}
             0
           {% endif %}

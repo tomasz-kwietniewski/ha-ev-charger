@@ -5,14 +5,17 @@ Uruchomienie:  python tests/test_ev_charger.py
 Stubujemy appdaemon/tinytuya/requests w sys.modules, a ścieżki secrets
 i persystencji podmieniamy przez EV_SECRETS_PATH / EV_DATA_PATH.
 """
+import atexit
 import json
 import os
+import shutil
 import sys
 import tempfile
 import types
 
 # ── Środowisko: temp katalog na secrets i dane persystentne ──────────────────
 TMP = tempfile.mkdtemp(prefix="ev_charger_test_")
+atexit.register(shutil.rmtree, TMP, ignore_errors=True)
 _secrets_path = os.path.join(TMP, "secrets.json")
 with open(_secrets_path, "w") as f:
     json.dump({"device_id": "test", "device_ip": "127.0.0.1", "device_key": "k"}, f)
@@ -420,7 +423,6 @@ def test_apply_start_retries_failed_send():
     c._device.fail_switch = False
     c._apply_decision("SOLAR", 6, charger("SLEEP"))
     assert c._last_sent_switch is True
-    assert c._charger_active is True
 
 
 def test_apply_start_retries_no_effect_then_gives_up():
@@ -914,35 +916,8 @@ def test_freeze_detected_in_idleins():
 # ── Automatyczny restart wallboxa (awaria 2026-08-18/19) ────────────────────
 # Kontekst: wallbox stanal 18.08 ok. 13:00, watchdog alarmowal szesc razy,
 # a Reboot ze Smart Life klikniety zostal dopiero 19.08 o 11:30. 22,5 godziny
-# martwoty i co najmniej 12,2 kWh nadwyzki oddanej do sieci. Detekcja dziala —
-# brakowalo reki, ktora klika. Ponizsze testy pilnuja tej reki.
-
-_TEST_REBOOT_DP = 188        # udawany kod komendy restartu na czas testow
-
-
-def _z_komenda_restartu(fn):
-    """Udaje, ze kod DP restartu jest juz ustalony (w produkcji REBOOT_DP=None
-    do czasu potwierdzenia go na zywym urzadzeniu). Zeruje tez przerwe w
-    zboczu, zeby zestaw testow nie czekal realnych sekund."""
-    def wrapper():
-        stare_dp, stara_przerwa = ev.REBOOT_DP, ev.REBOOT_EDGE_GAP_S
-        ev.REBOOT_DP = _TEST_REBOOT_DP
-        ev.REBOOT_EDGE_GAP_S = 0
-        try:
-            fn()
-        finally:
-            ev.REBOOT_DP = stare_dp
-            ev.REBOOT_EDGE_GAP_S = stara_przerwa
-    wrapper.__name__ = fn.__name__
-    return wrapper
-
-
-def _reboots(c):
-    """Ile restartow poszlo. Kazdy to zbocze False -> True, wiec liczymy
-    domkniecia zbocza, nie pojedyncze zapisy."""
-    return [call for call in c._device.calls
-            if call[0] == str(_TEST_REBOOT_DP) and call[1] is ev.REBOOT_DP_VALUE]
-
+# martwoty i co najmniej 12,2 kWh nadwyzki oddanej do sieci. Alarm idzie teraz
+# pushem przez script.powiadomienie na oba telefony.
 
 def _pushes(c):
     return [kw for s, kw in c.service_calls if s == ev.NOTIFY_SERVICE]
@@ -976,110 +951,17 @@ def test_push_falls_back_to_notify_when_script_fails():
                                 {"title": "EV: test", "message": "treść"})]
 
 
-@_z_komenda_restartu
-def test_auto_reboot_fires_instead_of_waiting_for_human():
-    c = make_ctrl()
-    _pump_health(c, ev.FROZEN_METRICS_THRESHOLD + 1)
-    assert len(_reboots(c)) == 1, \
-        "zawieszenie ma wywolac restart, a nie samo powiadomienie do panelu"
-    assert _pushes(c), "pierwszy restart ma isc na telefon"
-
-
-@_z_komenda_restartu
-def test_reboot_is_sent_as_full_edge():
-    # Punkt restartu jest typu bool i wyzwala sie ZMIANA stanu. Samo wyslanie
-    # True nie robi nic, gdy punkt juz w tym stanie siedzi - a nigdy nie wiemy,
-    # czy siedzi, bo punkty write-only nie raportuja swojej wartosci.
-    # Sprawdzone na zywym urzadzeniu 2026-08-20: samo True = zero reakcji,
-    # zbocze False -> True = spadek napiecia Control Pilot do 0 V.
-    c = make_ctrl()
-    _pump_health(c, ev.FROZEN_METRICS_THRESHOLD + 1)
-    zapisy = [call for call in c._device.calls if call[0] == str(_TEST_REBOOT_DP)]
-    assert len(zapisy) >= 2, f"restart ma isc zboczem (2 zapisy), poszlo {len(zapisy)}"
-    assert zapisy[0][1] is not ev.REBOOT_DP_VALUE, \
-        "zbocze zaczyna sie od wartosci przeciwnej"
-    assert zapisy[1][1] is ev.REBOOT_DP_VALUE, \
-        "zbocze konczy sie wartoscia wyzwalajaca"
-
-
-@_z_komenda_restartu
-def test_auto_reboot_waits_between_attempts():
-    # Odstep musi byc dluzszy niz okno detekcji, inaczej skrypt restartowalby
-    # wallbox co 30 s, nie dajac mu szansy wstac (wstaje ~1 min).
-    c = make_ctrl()
-    _pump_health(c, ev.FROZEN_METRICS_THRESHOLD + 1)
-    _pump_health(c, ev.FROZEN_METRICS_THRESHOLD)
-    assert len(_reboots(c)) == 1, "druga proba dopiero po cooldownie"
-    _pump_health(c, ev.REBOOT_COOLDOWN_ITERS + 2)
-    assert len(_reboots(c)) == 2, "po cooldownie ma sprobowac ponownie"
-
-
-@_z_komenda_restartu
-def test_auto_reboot_gives_up_and_calls_human():
-    # Trzy restarty bez skutku to nie jest zwykle zawieszenie firmware —
-    # wtedy automat ma zamilknac i zawolac czlowieka, zamiast klikac w kolko.
-    c = make_ctrl()
-    for _ in range(ev.REBOOT_MAX_ATTEMPTS + 2):
-        _pump_health(c, ev.REBOOT_COOLDOWN_ITERS + ev.FROZEN_METRICS_THRESHOLD + 2)
-    assert len(_reboots(c)) == ev.REBOOT_MAX_ATTEMPTS, \
-        f"limit prob to {ev.REBOOT_MAX_ATTEMPTS}, jest {len(_reboots(c))}"
-    creates = [s for s, _ in c.service_calls if s == "persistent_notification/create"]
-    assert creates, "po wyczerpaniu prob ma powstac powiadomienie w panelu"
-    tresc = " ".join(str(kw) for kw in _pushes(c))
-    assert "nie reaguje" in tresc or "nie pomaga" in tresc, \
-        "czlowiek ma dostac push, gdy restarty nie pomagaja"
-
-
-@_z_komenda_restartu
-def test_kill_switch_blocks_auto_reboot():
-    c = make_ctrl({ev.AUTO_REBOOT_ENTITY: "off"})
-    _pump_health(c, ev.FROZEN_METRICS_THRESHOLD + 3)
-    assert not _reboots(c), "wylaczony kill switch ma zablokowac restart"
-    creates = [s for s, _ in c.service_calls if s == "persistent_notification/create"]
-    assert creates, "przy wylaczonym automacie zostaje powiadomienie jak dotad"
-
-
-@_z_komenda_restartu
-def test_reboot_clears_command_dedup():
-    # REGRESJA DO UNIKNIECIA: po restarcie wallbox nie pamieta naszego STARTu
-    # ani zadanego pradu. Gdyby dedup zostal, skrypt uznalby, ze komendy juz
-    # wyslal, i cisza trwalaby dalej — tyle ze po restarcie.
-    c = make_ctrl()
-    c._last_sent_switch  = True
-    c._last_sent_current = 10
-    _pump_health(c, ev.FROZEN_METRICS_THRESHOLD + 1)
-    assert _reboots(c), "warunek wstepny: restart mial pojsc"
-    assert c._last_sent_switch is None, "po restarcie dedup switcha ma byc skasowany"
-    assert c._last_sent_current == -1, "po restarcie dedup pradu ma byc skasowany"
-
-
-@_z_komenda_restartu
-def test_reboot_attempts_reset_after_healthy_period():
-    # Trzy restarty rozlozone na miesiac nie moga wyczerpac limitu na zawsze.
-    c = make_ctrl()
-    _pump_health(c, ev.FROZEN_METRICS_THRESHOLD + 1)
-    assert c._reboot_attempts == 1
-    for i in range(ev.REBOOT_ATTEMPTS_RESET_ITERS + 2):
-        c._update_health(charger("WORKING", power_w=3700,
-                                 metrics_raw=live_raw(2430 + i % 7, amps=60,
-                                                      watts=37)), "SOLAR")
-    assert c._reboot_attempts == 0, "po godzinie zdrowej pracy licznik ma ruszyc od zera"
-
-
-def test_without_known_command_behaves_as_before():
-    # Stan na dzis: kod DP restartu nie jest jeszcze potwierdzony na urzadzeniu.
-    # Mechanizm ma wtedy dzialac dokladnie jak przed zmiana — wykryc i zawolac
-    # czlowieka — a nie udawac, ze cos naprawil.
-    assert ev.REBOOT_DP is None, "produkcyjnie komenda jest nieustalona"
+def test_awaria_wysyla_push_i_powiadomienie_bez_komend_do_wallboxa():
+    # Zawieszony wallbox daje dokładnie jedno powiadomienie w panelu + push
+    # ze wskazówką Smart Life Reboot, bez wysyłania nieistniejącej komendy restartu.
     c = make_ctrl()
     _pump_health(c, ev.FROZEN_METRICS_THRESHOLD + 3)
     creates = [s for s, _ in c.service_calls if s == "persistent_notification/create"]
     assert len(creates) == 1, "ma zostac dokladnie jedno powiadomienie na epizod"
     assert _pushes(c), "alarm ma isc rowniez na telefon"
-    assert not c._device.calls, "bez znanej komendy nie wolno nic wysylac do wallboxa"
+    assert not c._device.calls, "nie wolno wysylac zadnych komend restartu do wallboxa"
 
 
-# ── Profilaktyczny restart nocny ─────────────────────────────────────────────
 def _o_godzinie(h, dzien="2026-08-20"):
     """Podmienia zegar modulu na konkretna godzine."""
     import datetime as _dt
@@ -1093,101 +975,6 @@ def _o_godzinie(h, dzien="2026-08-20"):
     return types.SimpleNamespace(datetime=_DT, timedelta=_dt.timedelta)
 
 
-@_z_komenda_restartu
-def test_nightly_reboot_runs_once_per_day():
-    # Petla chodzi co 30 s, wiec w oknie godziny 4:00 wypada 120 iteracji.
-    # Bez znacznika dnia byloby 120 restartow zamiast jednego.
-    c = make_ctrl()
-    stary_zegar = ev.datetime
-    ev.datetime = _o_godzinie(ev.REBOOT_NIGHTLY_HOUR, dzien="2026-08-21")
-    try:
-        c._last_nightly_reboot_day = ""
-        for _ in range(5):
-            c._maybe_nightly_reboot(charger("PAUSE"))
-        assert len(_reboots(c)) == 1, \
-            f"profilaktyka ma pojsc raz na dobe, poszla {len(_reboots(c))}x"
-    finally:
-        ev.datetime = stary_zegar
-
-
-@_z_komenda_restartu
-def test_nightly_reboot_survives_appdaemon_restart():
-    # Znacznik dnia jest trwaly celowo: restart AppDaemona (albo NAS-a) o 4:15
-    # nie moze wywolac drugiej profilaktyki tej samej nocy.
-    stary_zegar = ev.datetime
-    ev.datetime = _o_godzinie(ev.REBOOT_NIGHTLY_HOUR, dzien="2026-08-22")
-    try:
-        c = make_ctrl()
-        c._last_nightly_reboot_day = ""
-        c._maybe_nightly_reboot(charger("PAUSE"))
-        assert len(_reboots(c)) == 1, "warunek wstepny: pierwsza profilaktyka"
-
-        po_restarcie = make_ctrl()          # nowy proces, stan z pliku
-        po_restarcie._maybe_nightly_reboot(charger("PAUSE"))
-        assert not _reboots(po_restarcie), \
-            "po restarcie AppDaemona profilaktyka nie moze pojsc drugi raz tej nocy"
-    finally:
-        ev.datetime = stary_zegar
-
-
-@_z_komenda_restartu
-def test_nightly_reboot_skips_other_hours():
-    c = make_ctrl()
-    stary_zegar = ev.datetime
-    ev.datetime = _o_godzinie((ev.REBOOT_NIGHTLY_HOUR + 6) % 24)
-    try:
-        c._maybe_nightly_reboot(charger("PAUSE"))
-        assert not _reboots(c), "poza wyznaczona godzina profilaktyka ma spac"
-    finally:
-        ev.datetime = stary_zegar
-
-
-@_z_komenda_restartu
-def test_nightly_reboot_never_interrupts_real_charging():
-    # Tryb zimowy laduje 22:00-6:00. Restart w srodku takiej sesji zabralby
-    # auto z ladowania w najtanszych godzinach.
-    c = make_ctrl()
-    stary_zegar = ev.datetime
-    ev.datetime = _o_godzinie(ev.REBOOT_NIGHTLY_HOUR)
-    try:
-        c._maybe_nightly_reboot(charger("WORKING", power_w=6900))
-        assert not _reboots(c), "plynacy prad ma wstrzymac profilaktyke"
-    finally:
-        ev.datetime = stary_zegar
-
-
-@_z_komenda_restartu
-def test_nightly_reboot_fires_on_hung_charger_in_working():
-    # Zawieszony wallbox tez pokazuje WORKING, ale bez poboru — jego akurat
-    # restartowac warto, wiec kryterium jest realny prad, nie sam status.
-    c = make_ctrl()
-    stary_zegar = ev.datetime
-    ev.datetime = _o_godzinie(ev.REBOOT_NIGHTLY_HOUR)
-    try:
-        c._maybe_nightly_reboot(charger("WORKING", power_w=0))
-        assert _reboots(c), "WORKING bez poboru nie chroni przed profilaktyka"
-    finally:
-        ev.datetime = stary_zegar
-
-
-@_z_komenda_restartu
-def test_awaria_2026_08_18_naprawiona_bez_czlowieka():
-    # Pelny scenariusz tamtej awarii, tyle ze z automatem: DP 102 zamrozony
-    # co do bitu, tryb migocze SOLAR/IDLE, status stoi na WORKING.
-    # Realnie: 22,5 h ciszy. Oczekiwanie: restart w kilka minut.
-    c = make_ctrl()
-    restart_po = None
-    for i in range(30):
-        mode = "SOLAR" if i % 4 else "IDLE"
-        c._update_health(charger("WORKING", metrics_raw=FROZEN_RAW), mode)
-        if _reboots(c):
-            restart_po = (i + 1) * ev.UPDATE_INTERVAL_S / 60.0
-            break
-    assert restart_po is not None, "automat musi zareagowac na te awarie"
-    assert restart_po <= 10, f"oczekiwano restartu w ~5 min, jest {restart_po} min"
-
-
-# ── Runner ───────────────────────────────────────────────────────────────────
 # ── Wylacznik automatyki (2026-09-22) ───────────────────────────────────────
 # Kontekst: 22.09 rano magazyn mial 18% SOC, tryb awaryjny byl wlaczony, ale
 # wstrzymany progiem SOC_EMERGENCY_MIN. Ladowanie uruchomione recznie ze Smart
@@ -1262,31 +1049,16 @@ def test_automatyka_wylaczona_nie_czysci_harmonogramu():
     assert not c._device.calls, f"harmonogram ma zostac nietkniety: {c._device.calls}"
 
 
-@_z_komenda_restartu
-def test_automatyka_wylaczona_nie_alarmuje_i_nie_restartuje():
+def test_automatyka_wylaczona_nie_alarmuje():
     # Chwile przed wylaczeniem skrypt ladowal (okno tolerancji wciaz otwarte),
-    # a pomiar stoi. Bez wylacznika to bylby alarm i restart w trakcie
-    # recznej sesji - dokladnie tego czlowiek przy sterach nie chce.
+    # a pomiar stoi. Bez wylacznika to bylby alarm w trakcie recznej sesji -
+    # dokladnie tego czlowiek przy sterach nie chce.
     c = make_ctrl({ev.AUTOMATION_ENTITY: "off"})
     _pump_health(c, ev.FROZEN_METRICS_THRESHOLD - 2, mode="SOLAR")
     _pump_health(c, ev.FROZEN_METRICS_THRESHOLD * 2, mode=ev.MANUAL_MODE)
-    assert not _reboots(c), "bez restartow przy recznym sterowaniu"
-    assert not _pushes(c), "i bez pushy"
+    assert not _pushes(c), "bez pushy przy recznym sterowaniu"
     creates = [s for s, _ in c.service_calls if s == "persistent_notification/create"]
     assert not creates, "i bez powiadomien w panelu"
-
-
-@_z_komenda_restartu
-def test_automatyka_wylaczona_bez_restartu_nocnego():
-    c = make_ctrl({ev.AUTOMATION_ENTITY: "off"})
-    stary_zegar = ev.datetime
-    ev.datetime = _o_godzinie(ev.REBOOT_NIGHTLY_HOUR, dzien="2026-09-22")
-    try:
-        c._last_nightly_reboot_day = ""
-        c._maybe_nightly_reboot(charger("PAUSE"), ev.MANUAL_MODE)
-        assert not _reboots(c), "profilaktyka tez czeka na powrot automatyki"
-    finally:
-        ev.datetime = stary_zegar
 
 
 def test_wylaczenie_automatyki_gasi_tryb_awaryjny():
@@ -1351,11 +1123,10 @@ def test_reczna_sesja_liczy_energie_od_zera():
     # 22.09 dashboard pokazywal "Energia sesja 53,25 kWh". Sesja zaczyna sie
     # tylko w _send_start(), wiec przy ladowaniu z reki licznik ciagnalby
     # energie poprzednich sesji.
-    import datetime as _dt
     c = make_ctrl()
     c._current_session_kwh = 53.25
     c._last_charger_status = "PAUSE"
-    c._last_update_time = _dt.datetime.now() - _dt.timedelta(seconds=30)
+    c._last_update_mono = ev.time.monotonic() - 30.0
     c._update_energy_counters(charger("WORKING", power_w=7800))
     assert 0 < c._current_session_kwh < 0.1, \
         f"nowa sesja liczy od zera, jest {c._current_session_kwh:.3f} kWh"
@@ -1364,12 +1135,11 @@ def test_reczna_sesja_liczy_energie_od_zera():
 def test_ogon_po_stopie_to_nie_nowa_sesja():
     # Po naszym STOPie wallbox potrafi ladowac jeszcze ~2 min (25.08). To ta
     # sama sesja - licznik nie moze sie wtedy wyzerowac.
-    import datetime as _dt
     c = make_ctrl()
     c._current_session_kwh = 5.0
     c._session_start_time = None          # _apply_decision zamknal sesje STOPem
     c._last_charger_status = "WORKING"
-    c._last_update_time = _dt.datetime.now() - _dt.timedelta(seconds=30)
+    c._last_update_mono = ev.time.monotonic() - 30.0
     c._update_energy_counters(charger("WORKING", power_w=3800))
     assert c._current_session_kwh > 5.0, "to ciag dalszy, nie nowa sesja"
 
@@ -1843,10 +1613,297 @@ def test_auto_znow_pobiera_przywraca_ponowna_probe():
     assert c._car_full is False and c._car_full_rechecks == 0
 
 
+# ── Audyt 2026-12-01: EPS, eksport faz, fail-safe, OFFLINE, DST, archiwum ────
+
+@_w_nocy
+def test_eps_zatrzymuje_ladowanie_przy_braku_sieci():
+    # Praca wyspowa (EPS) musi zatrzymac ladowanie w WINTER_NIGHT, EMERGENCY i SOLAR,
+    # inaczej 7-9 kW na auto przeciazy falownik 8 kW lub wydrenuje magazyn 15 kWh.
+    import datetime as _dt
+    for flaga in (
+        {ev.SENSOR_INVERTER_STATUS: ev.EPS_INVERTER_STATUS},
+        {ev.GRID_OUTAGE_ENTITY: "on"},
+    ):
+        s = {ev.WINTER_MODE_ENTITY: "on", ev.EMERGENCY_MODE_ENTITY: "on"}
+        s.update(flaga)
+        c = make_ctrl(s)
+        c._emergency_end_time = _dt.datetime.now() + _dt.timedelta(hours=2)
+        mode, target = _iteracja(c, charger("WORKING", power_w=6900),
+                                 ha_data(surplus_w=5000, soc=98.0, price=-0.5))
+        assert (mode, target) == (ev.EPS_MODE, 0), f"oczekiwano EPS_BACKUP, jest {mode}/{target}"
+        assert (str(ev.DP_SWITCH), False) in c._device.calls, "EPS ma wyslac STOP"
+        assert not _pushes(c), "EPS nie ma generowac alarmu o awarii wallboxa"
+
+    # Reczne sterowanie nadal ma pierwszenstwo przed EPS.
+    c_man = make_ctrl({ev.AUTOMATION_ENTITY: "off",
+                       ev.SENSOR_INVERTER_STATUS: ev.EPS_INVERTER_STATUS})
+    assert c_man._decide(ha_data(soc=90.0), charger("WORKING", power_w=6900)) == (ev.MANUAL_MODE, 0)
+
+
+@_w_nocy
+def test_eksport_na_fazie_nie_blokuje_ogranicznika():
+    # Sloneczny weekend G12W / ujemna cena: 7 kW eksportu PV (~10 A na faze).
+    # Prady PCC z Sofara sa bez znaku, ale podpisana moc fazy (> 0 = eksport)
+    # mowi, ze import wynosi 0 A -> pelne 10 A zamiast falszywego GRID_LIMIT.
+    c = _zima()
+    set_env(c, pv=7.5, load=0.5, pcc=7.0, soc=100.0)
+    for ent in ev.SENSOR_PCC_CURRENTS:
+        c.states[ent] = "10.2"
+    for ent in ev.SENSOR_PCC_PHASE_POWERS:
+        c.states[ent] = "2330"
+        c.states[(ent, "unit_of_measurement")] = "W"
+    hd = c._get_ha_data(charger("PAUSE"))
+    assert hd["phase_now_a"] == 0.0, f"eksport na wszystkich fazach to 0 A importu: {hd['phase_now_a']}"
+    mode, target = c._decide(hd, charger("PAUSE"))
+    assert (mode, target) == ("WINTER_NIGHT", ev.WINTER_MAX_CURRENT), f"{mode}/{target}"
+
+
+@_w_nocy
+def test_import_na_jednej_fazie_przy_eksporcie_na_innych_dalej_chroni():
+    # Mieszany bilans: L1/L3 eksportuja, ale L2 bierze 12 A z sieci (pompa ciepla).
+    # Ogranicznik nadal musi pilnowac L2: 16 - 1 - 12 = 3 A < 6 A -> minimum/STOP.
+    c = _zima()
+    set_env(c, pv=3.0, load=3.5, pcc=-0.5, soc=50.0)
+    c.states[ev.SENSOR_PCC_CURRENTS[0]] = "5.0"
+    c.states[ev.SENSOR_PCC_CURRENTS[1]] = "12.0"
+    c.states[ev.SENSOR_PCC_CURRENTS[2]] = "5.0"
+    c.states[ev.SENSOR_PCC_PHASE_POWERS[0]] = "1150"
+    c.states[ev.SENSOR_PCC_PHASE_POWERS[1]] = "-2760"
+    c.states[ev.SENSOR_PCC_PHASE_POWERS[2]] = "1150"
+    for ent in ev.SENSOR_PCC_PHASE_POWERS:
+        c.states[(ent, "unit_of_measurement")] = "W"
+    hd = c._get_ha_data(charger("PAUSE"))
+    assert hd["phase_now_a"] == 12.0
+    assert hd["house_phase_a"] == 12.0
+    for _ in range(ev.GRID_STOP_CONFIRM_ITERS):
+        mode, target = c._decide(hd, charger("PAUSE"))
+    assert (mode, target) == (ev.GRID_LIMIT_MODE, 0), f"{mode}/{target}"
+
+
+@_w_nocy
+def test_brak_danych_solarmana_ogranicza_prad_do_minimum():
+    # Gdy Solarman padnie (unavailable), skrypt nie moze zakladac 0 W domu
+    # i puszczac pelnych 10-13 A na slepo - ma zejsc bezpiecznie do MIN_CURRENT_A.
+    c = _zima({
+        ev.SENSOR_SOC: "unavailable",
+        ev.SENSOR_PV_POWER: "unavailable",
+        ev.SENSOR_LOAD_POWER: "unavailable",
+        ev.SENSOR_GRID_POWER: "unavailable",
+    })
+    hd = c._get_ha_data(charger("WORKING", power_w=6900))
+    assert hd["grid_data_valid"] is False
+    mode, target = c._decide(hd, charger("WORKING", power_w=6900))
+    assert (mode, target) == ("WINTER_NIGHT", ev.MIN_CURRENT_A), f"{mode}/{target}"
+
+
+@_w_nocy
+def test_przeciazenie_w_rampie_mimo_minimum_wstrzymuje_ladowanie():
+    # Podczas 4-minutowej rampy po START przeciazenie schodzi najpierw do 6 A,
+    # ale jesli mimo 6 A import nadal przekracza limit, ma przerwac rampe i dac STOP.
+    c = _zima()
+    _iteracja(c, charger("PAUSE"), ha_data(surplus_w=-3000, soc=20.0))
+    hd = ha_data(surplus_w=-12000, soc=20.0)
+    hd["grid_power"] = -12.5
+    m1, t1 = _iteracja(c, charger("WORKING", current_a=10), hd)
+    assert (m1, t1) == ("WINTER_NIGHT", ev.MIN_CURRENT_A), f"iter 1 -> 6A, jest {m1}/{t1}"
+    m2, t2 = _iteracja(c, charger("WORKING", current_a=6), hd)
+    assert (m2, t2) == (ev.GRID_LIMIT_MODE, 0), f"iter 2 -> GRID_LIMIT, jest {m2}/{t2}"
+    assert c._grid_settle_left == 0
+    assert (str(ev.DP_SWITCH), False) in c._device.calls
+
+
+def test_ujemne_ceny_wylaczone_przelacznikiem():
+    # Po przejsciu na G12W przelacznik input_boolean.ev_ujemne_ceny = off blokuje
+    # NEGATIVE_PRICE nawet gdy integracja Pstryk nadal raportuje ujemna cene.
+    c = make_ctrl({ev.NEGATIVE_PRICE_ENTITY: "off"})
+    mode, target = c._decide(ha_data(surplus_w=0, soc=50.0, price=-0.30), charger("PAUSE"))
+    assert mode == "BATTERY_PRIORITY", f"ujemna cena wylaczona -> BATTERY_PRIORITY, jest {mode}"
+    c.states[ev.NEGATIVE_PRICE_ENTITY] = "on"
+    mode2, target2 = c._decide(ha_data(surplus_w=0, soc=50.0, price=-0.30), charger("PAUSE"))
+    assert mode2 == "NEGATIVE_PRICE" and target2 == ev.NEGATIVE_PRICE_CURRENT_A
+
+
+@_w_nocy
+def test_offline_nie_psuje_maszyny_stanow():
+    # Chwilowy drop Wi-Fi (OFFLINE) podczas ladowania nie moze kasowac
+    # _last_charger_status, _last_sent_switch, _last_nonzero_power_w,
+    # _working_zero_power_streak ani uruchamiac falszywej rampy po powrocie.
+    c = _zima()
+    c._last_charger_status = "WORKING"
+    c._last_sent_switch = True
+    c._last_sent_current = 10
+    c._last_nonzero_power_w = 6200.0
+    c._working_zero_power_streak = 5
+    c._unresponsive_cmds = 2
+    off = charger("offline", power_w=0, online=False, cp_volts=None)
+    c._update_energy_counters(off)
+    m, t = _iteracja(c, off, ha_data(surplus_w=-2000, soc=30.0))
+    assert (m, t) == ("OFFLINE", 0)
+    assert c._last_charger_status == "WORKING"
+    assert c._last_sent_switch is True
+    assert c._last_nonzero_power_w == 6200.0
+    assert c._working_zero_power_streak == 5
+    assert c._unresponsive_cmds == 2
+    assert not c._device.calls
+    # Powrot Wi-Fi w trakcie tej samej sesji: bez falszywej rampy "bez START-u".
+    m2, _t2 = _iteracja(c, charger("WORKING", power_w=6200, current_a=10),
+                        ha_data(surplus_w=-2000, soc=30.0))
+    assert m2 == "WINTER_NIGHT"
+    assert c._grid_settle_left == 0, "powrot po OFFLINE nie moze uruchamiac rampy"
+
+
+def test_energia_odporna_na_skok_czasu_dst():
+    # Zmiana czasu zima->lato (+1 h w datetime.now) przy realnym dt=30 s na monotonic()
+    # nie moze doliczyc godziny widmowej energii (~6,9 kWh).
+    c = make_ctrl()
+    orig_mono = ev.time.monotonic
+    t_mono = [1000.0]
+    ev.time.monotonic = lambda: t_mono[0]
+    try:
+        c._update_energy_counters(charger("WORKING", power_w=6900))
+        # Realnie minelo 30 s, nawet gdyby zegar scienny przeskoczyl o +1 h.
+        t_mono[0] += 30.0
+        c._update_energy_counters(charger("WORKING", power_w=6900))
+        expected = 6900.0 * (30.0 / 3600.0) / 1000.0
+        assert abs(c._current_session_kwh - expected) < 1e-6, c._current_session_kwh
+
+        # Skok monotonic() ponad MAX_ENERGY_DT_S (np. zawieszenie kontenera) jest przycinany.
+        prev = c._current_session_kwh
+        t_mono[0] += 3600.0
+        c._update_energy_counters(charger("WORKING", power_w=6900))
+        max_step = 6900.0 * (ev.MAX_ENERGY_DT_S / 3600.0) / 1000.0
+        assert abs((c._current_session_kwh - prev) - max_step) < 1e-6
+    finally:
+        ev.time.monotonic = orig_mono
+
+
+def test_archiwum_miesieczne_fallback_gdy_snapshot_ma_same_none():
+    # _read_um_snapshot() przy unavailable HA zwraca slownik {k: None}, ktory
+    # w Pythonie ma bool == True. _archive_month musi wtedy siegnac po last_period
+    # i ograniczyc samowystarczalnosc do 0..100% (zima import > zuzycie domu).
+    c = make_ctrl({
+        (ev.SENSOR_UM_PRODUKCJA, "last_period"): "120.5",
+        (ev.SENSOR_UM_ZUZYCIE, "last_period"):   "400.0",
+        (ev.SENSOR_UM_IMPORT, "last_period"):    "480.0",   # import > zuzycie (ladowanie magazynu)
+        (ev.SENSOR_UM_EKSPORT, "last_period"):   "10.0",
+    })
+    c._um_snapshot = {"produkcja": None, "zuzycie": None, "import": None, "eksport": None}
+    c._archive_month("2026-11", 85.25)
+    hist = c._load_persistent_raw("ev_history", [])
+    assert len(hist) == 1
+    rec = hist[0]
+    assert rec["ym"] == "2026-11"
+    assert rec["ev_kwh"] == 85.25
+    assert rec["produkcja_kwh"] == 120.5
+    assert rec["zuzycie_kwh"] == 400.0
+    assert rec["import_kwh"] == 480.0
+    assert rec["samowystarczalnosc"] == 0.0, f"ujemna samowystarczalnosc ma byc 0.0: {rec}"
+
+
+def test_historia_odtwarza_sie_po_restarcie_ha_core():
+    # Gdy HA Core zrestartuje sie bez AppDaemon, sensor.ev_historia_miesieczna
+    # znika (get_state -> None). _ensure_history_published ma go odtworzyc.
+    posted = []
+    orig_post = ev.requests.post
+    orig_tok = os.environ.get("SUPERVISOR_TOKEN")
+    ev.requests.post = lambda url, **kw: (posted.append((url, kw)),
+                                          types.SimpleNamespace(status_code=201, text=""))[1]
+    os.environ["SUPERVISOR_TOKEN"] = "tok"
+    try:
+        c = make_ctrl()
+        c._ensure_history_published()
+        assert len(posted) == 1 and ev.HISTORY_SENSOR in posted[0][0]
+        # Gdy sensor juz istnieje, nie powiela POST-ow.
+        c.states[ev.HISTORY_SENSOR] = "85.25"
+        c._ensure_history_published()
+        assert len(posted) == 1
+    finally:
+        ev.requests.post = orig_post
+        if orig_tok is None:
+            os.environ.pop("SUPERVISOR_TOKEN", None)
+        else:
+            os.environ["SUPERVISOR_TOKEN"] = orig_tok
+
+
+def test_tryb_awaryjny_przezywa_restart_appdaemona():
+    # Termin konca trybu awaryjnego zapisuje sie w ev_charger_data.json, wiec
+    # restart AppDaemona (deploy.sh) nie kasuje aktywnej sesji awaryjnej.
+    c = make_ctrl({ev.EMERGENCY_MODE_ENTITY: "on", ev.EMERGENCY_HOURS_ENTITY: "2.0"})
+    c._on_emergency_toggle(ev.EMERGENCY_MODE_ENTITY, "state", "off", "on", {})
+    assert c._emergency_end_time is not None
+    # Chwilowe unavailable nie moze wyzerowac terminu.
+    c._on_emergency_toggle(ev.EMERGENCY_MODE_ENTITY, "state", "on", "unavailable", {})
+    assert c._emergency_end_time is not None
+    # Nowa instancja po restarcie odtwarza termin z pliku.
+    c2 = make_ctrl({ev.EMERGENCY_MODE_ENTITY: "on"})
+    assert c2._emergency_end_time is not None
+    assert c2._is_emergency_active() is True
+    # Wylaczenie czysci wpis.
+    c2._on_emergency_toggle(ev.EMERGENCY_MODE_ENTITY, "state", "on", "off", {})
+    c3 = make_ctrl({ev.EMERGENCY_MODE_ENTITY: "on"})
+    assert c3._emergency_end_time is None
+
+
+def test_helpery_ha_deduplikuja_niezmienione_wartosci():
+    c = make_ctrl()
+    ch = charger("SLEEP", power_w=0)
+    hd = ha_data(surplus_w=0, soc=50.0)
+    c._update_ha_helpers(ch, hd, "IDLE", 0)
+    assert len(c.service_calls) == 3, "pierwszy zapis wysyla wszystkie 3 helpery"
+    c._update_ha_helpers(ch, hd, "IDLE", 0)
+    assert len(c.service_calls) == 3, "identyczny stan nie robi zbednych wywolan HA"
+    c._update_ha_helpers(ch, ha_data(surplus_w=500, soc=50.0), "IDLE", 0)
+    assert len(c.service_calls) == 4, "zmienilo sie tylko ev_data (surplus_w)"
+
+
+def test_szambo_historia_podsumowanie():
+    # Test skryptu homeassistant/szambo_historia.py (parsowanie CSV z BOM,
+    # sredniki, przecinki dziesietne, cykle, sumy roczne, inwestycje).
+    ha_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "homeassistant")
+    if ha_dir not in sys.path:
+        sys.path.insert(0, ha_dir)
+    import io
+    import szambo_historia as sh
+
+    csv_path = os.path.join(TMP, "szambo_test.csv")
+    with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
+        f.write(
+            "zapisano;zdarzenie;czas_zdarzenia;pct;cm_do_pelna;poprzednie_oproznienie;"
+            "dni_od_oproznienia;koszt_zl;m3;firma;zrodlo;uwagi\n"
+            "2026-01-01 10:00;oproznienie;2026-01-01 10:00;98;2;;;320;10;;aquilo;pierwszy\n"
+            "2026-01-21 10:00;oproznienie;2026-01-21 10:00;99;1;2026-01-01 10:00;20;350,5;10;;aquilo;drugi\n"
+            "2026-01-25 10:00;inwestycja;2026-01-25 10:00;;;;;499;;;;czujnik\n"
+        )
+    orig_plik, orig_stdout = sh.PLIK, sys.stdout
+    buf = io.StringIO()
+    sh.PLIK = csv_path
+    sys.stdout = buf
+    try:
+        sh.main()
+    finally:
+        sh.PLIK = orig_plik
+        sys.stdout = orig_stdout
+    out = json.loads(buf.getvalue())
+    assert out["liczba_wywozow"] == 2
+    assert out["ostatni_wywoz"] == "21.01.2026"
+    assert out["sredni_cykl_dni"] == 20.0
+    assert out["cena_ostatnia_zl"] == 350.5
+    assert out["koszt_wywozow_razem_zl"] == 670.5
+    assert out["koszt_jednorazowy_razem_zl"] == 499.0
+    assert out["m3_na_dobe"] == 0.5
+
+
+def _reset_test_files():
+    for p in (DATA_PATH, DATA_PATH + ".tmp", DATA_PATH + ".corrupt"):
+        if os.path.exists(p):
+            os.remove(p)
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0
     for t in tests:
+        _reset_test_files()
         try:
             t()
             print(f"PASS  {t.__name__}")

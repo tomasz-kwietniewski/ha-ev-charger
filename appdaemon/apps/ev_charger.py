@@ -133,9 +133,16 @@ WAKE_CYCLE_MAX_ATTEMPTS = 2    # twardy limit — każdy STOP to cykl stycznika 
 
 # --- Cena energii ---
 NEGATIVE_PRICE_THRESHOLD = 0.0
+# Opcjonalny przełącznik w HA (brak encji = włączony, "off" = wyłączony).
+# Pozwala wyłączyć ładowanie z ujemnych cen Pstryk po przejściu na PGE G12W
+# bez edycji skryptu.
+NEGATIVE_PRICE_ENTITY = "input_boolean.ev_ujemne_ceny"
 
-# --- Interwał pętli ---
-UPDATE_INTERVAL_S = 30
+# --- Interwał pętli, całkowanie energii i ograniczenie szumu ---
+UPDATE_INTERVAL_S   = 30
+MAX_ENERGY_DT_S     = 120.0  # górny limit dt dla całkowania (ochrona przed skokiem czasu)
+PERSIST_FLUSH_ITERS = 10     # co ile iteracji ładowania zapisywać liczniki na dysk (5 min)
+LOG_HEARTBEAT_ITERS = 20     # co ile iteracji logować stan mimo braku zmian (10 min)
 
 # --- Watchdog zamrożonego DP 102 (firmware quirk dé EV v2.9.4) ---
 # Gdy w aktywnym trybie ładowania status=WORKING ale moc=0W przez N
@@ -172,53 +179,13 @@ HEALTH_ACTIVE_GRACE_ITERS = 6   # 3 min od ostatniej chęci ładowania
 UNRESPONSIVE_CMD_THRESHOLD = 4
 HEALTH_NOTIFY_ID = "ev_charger_awaria"
 
-# --- Automatyczny restart zawieszonego wallboxa (2026-08-19) ---
-# Powód: wykrywanie awarii działa od 2026-08-11 i jest celne, ale jedyną
-# reakcją było powiadomienie w panelu HA. Awaria 18-19 sierpnia pokazała, ile
-# to kosztuje: wallbox stanął 18.08 ok. 13:00, watchdog alarmował sześć razy,
-# a ręka kliknęła Reboot dopiero 19.08 o 11:30. 22,5 godziny martwoty i co
-# najmniej 12,2 kWh nadwyżki oddanej do sieci zamiast do auta. Jedyne znane
-# lekarstwo (Reboot) da się wysłać automatem, więc alarm bez akcji jest
-# marnowaniem informacji, którą skrypt ma od pierwszych 5 minut awarii.
-#
-# Komenda restartu — patrz _reboot_charger(). Do czasu ustalenia kodu DP
-# mechanizm działa "na sucho": wykrywa, loguje i woła człowieka jak dotąd.
-REBOOT_DP       = None    # numer DP wywołującego restart (patrz _reboot_charger)
-REBOOT_DP_VALUE = True    # wartość kończąca zbocze
-# Przerwa między dwiema połówkami zbocza. AppDaemon ma jeden wątek roboczy,
-# więc to blokuje pętlę — ale restart zdarza się najwyżej raz na kilka dni,
-# a 2,5 s to mniej niż jedna iteracja.
-REBOOT_EDGE_GAP_S = 2.5
-
-# Ile prób restartu w jednej awarii. Restart jest tani (wallbox wstaje w ~1 min),
-# ale gdy trzy z rzędu nie pomogły, problem jest głębszy niż firmware i dalsze
-# klikanie tylko zaciemnia obraz — wtedy woła się człowieka.
-REBOOT_MAX_ATTEMPTS   = 3
-# Odstęp między próbami. Musi być dłuższy niż FROZEN_METRICS_THRESHOLD (5 min),
-# żeby detekcja zdążyła ocenić, czy poprzedni restart pomógł.
-REBOOT_COOLDOWN_ITERS = 20    # 20 × 30 s = 10 min
-# Po tylu iteracjach zdrowej pracy uznajemy awarię za zamkniętą i licznik prób
-# rusza od zera. Bez tego trzy restarty rozłożone na miesiąc wyczerpałyby limit.
-REBOOT_ATTEMPTS_RESET_ITERS = 120   # 1 h
-
-# Profilaktyczny restart nocny — higiena na wypadek zawieszeń, które zdążą się
-# zacząć i skończyć poza oknem obserwacji. Godzina wybrana tak, by nie kolidować
-# z niczym: tryb zimowy ładuje 22:00-6:00, więc dodatkowo pilnujemy, żeby nie
-# przerwać realnie trwającego ładowania.
-REBOOT_NIGHTLY_HOUR = 4       # None = wyłącz profilaktykę
-
-# Kill switch w HA. Brak encji (get_state -> None) oznacza "włączone", żeby
-# mechanizm działał od razu po wdrożeniu, zanim helper powstanie w interfejsie.
-AUTO_REBOOT_ENTITY = "input_boolean.ev_auto_restart"
-
 # Push na telefon. Panel HA zostaje jako drugi kanał: awaria 18-19.08 przeleżała
 # tam 22 godziny niezauważona, więc telefon jest teraz kanałem podstawowym.
 # "notify/notify" to grupa rozsyłająca na WSZYSTKIE zarejestrowane telefony
 # (u nas dwa) — i tak ma być, decyzja Tomka 2026-08-20: im więcej par oczu, tym
 # mniejsza szansa, że awaria znów przeleży dobę. Gdyby kiedyś miało trafiać
 # tylko do jednej osoby, dostępne są też usługi per urządzenie:
-# notify/mobile_app_tomek_oneplus_12, notify/mobile_app_ola_samsung_s23.
-# Wysyłka potwierdzona na żywym HA 2026-08-20 — push dotarł na telefon.
+# notify/mobile_app_tomek_vivo_x300_pro, notify/mobile_app_ola_samsung_s23.
 # Od 2026-11-22 push idzie przez script.powiadomienie (homeassistant/script_powiadomienie.yaml):
 # wpis w dzienniku HA (widok „Powiadomienia”) i klik w push otwiera to archiwum, bo zwykły
 # klik w Androidzie otwierał HA i treść ginęła. Odbiorcy jak wcześniej: oba telefony.
@@ -229,6 +196,14 @@ NOTIFY_ODBIORCY = ["mobile_app_tomek_vivo_x300_pro", "mobile_app_ola_samsung_s23
 
 # Tryby, w których skrypt świadomie chce ładować.
 ACTIVE_CHARGING_MODES = ("SOLAR", "EMERGENCY", "NEGATIVE_PRICE", "WINTER_NIGHT")
+
+# --- Praca wyspowa / brak sieci (EPS) ---
+# Gdy falownik przechodzi na zasilanie awaryjne z magazynu (Encor SwitchBox),
+# nie wolno ładować auta (ryzyko przeciążenia EPS 8 kW lub drenażu magazynu 15 kWh).
+SENSOR_INVERTER_STATUS = "sensor.sofar_logger_inverter_status"
+EPS_INVERTER_STATUS    = "Emergency power supply"
+GRID_OUTAGE_ENTITY     = "input_boolean.brak_sieci"
+EPS_MODE               = "EPS_BACKUP"
 
 # --- Wyłącznik automatyki (2026-09-22) ---
 # Powód: 22.09 rano magazyn miał 18% SOC, tryb awaryjny był włączony, ale
@@ -288,11 +263,16 @@ START_SETTLE_ITERS    = 8       # 8 × 30 s = 4 min, rampa auta z logu to ok. 3,
 # Moc > 0 w DP 102 razem ze stanem C na Control Pilot przez tyle odczytów znaczy
 # ładowanie mimo statusu. Mniej to może być ogon po STOP.
 HIDDEN_CHARGE_ITERS   = 4       # 4 × 30 s = 2 min
-# Prąd na fazie z miernika PCC falownika. Bez znaku - przy eksporcie na fazie
-# zawyża pobór domu, czyli myli się w bezpieczną stronę.
+# Prąd na fazie z miernika PCC falownika (bez znaku) oraz podpisana moc czynna
+# na każdej fazie (dodatni = eksport, ujemny = import). Moc pozwala odróżnić
+# eksport PV od obciążenia sieci, żeby słoneczny weekend G12W albo ujemna cena
+# nie dusiły ładowania fałszywym GRID_LIMIT.
 SENSOR_PCC_CURRENTS = ("sensor.sofar_logger_current_pcc_r",
                        "sensor.sofar_logger_current_pcc_s",
                        "sensor.sofar_logger_current_pcc_t")
+SENSOR_PCC_PHASE_POWERS = ("sensor.sofar_logger_activepower_pcc_r",
+                           "sensor.sofar_logger_activepower_pcc_s",
+                           "sensor.sofar_logger_activepower_pcc_t")
 
 # --- Auto naładowane (2026-10-22) ---
 # Powód: audyt trybu zimowego. Auto, które skończyło ładowanie w nocy, zostawia
@@ -406,7 +386,8 @@ class EVChargerControl(hass.Hass):
         tym samym stanem co żywy HA — wcześniej testy powielały tę listę ręcznie
         i rozjeżdżały się z produkcją przy każdym nowym polu.
         """
-        self._charger_active      = False
+        self._persist_cache       = self._read_persistent_file()
+        self._persist_dirty_iters = 0
         self._current_session_kwh = 0.0
         self._month_energy_kwh    = self._load_persistent("ev_month_energy_kwh", 0.0)
         self._total_energy_kwh    = self._load_persistent("ev_total_energy_kwh", 0.0)
@@ -415,8 +396,7 @@ class EVChargerControl(hass.Hass):
         self._last_ym             = self._load_persistent_raw(
             "ev_last_ym", datetime.datetime.now().strftime("%Y-%m"))
         self._um_snapshot         = {}   # ostatnio widziane wartości utility_meter
-        self._last_update_time    = None
-        self._last_power_w        = 0.0
+        self._last_update_mono    = None
         self._last_nonzero_power_w = 0.0   # do kompensacji przy zamrożonym DP 102
         self._session_start_time  = None
         self._device_error_count  = 0
@@ -433,7 +413,7 @@ class EVChargerControl(hass.Hass):
         self._current_mismatch_iters = 0  # iteracje niezgodności DP 150 vs wysłany prąd
         self._schedule_clears       = 0   # ile razy czyściliśmy wepchnięty harmonogram
         self._iters_schedule_empty  = 0
-        self._emergency_end_time  = None
+        self._emergency_end_time  = self._load_emergency_end_time()
         self._surplus_history         = []
         # --- Ochrona przyłącza (2026-10-22) ---
         self._grid_limited          = False   # STOP z braku miejsca w przyłączu
@@ -442,6 +422,7 @@ class EVChargerControl(hass.Hass):
         self._grid_start_headroom   = None    # zapas z tej iteracji, gdy wallbox stoi
         self._grid_settle_left      = 0       # iteracje rampy po START
         self._grid_settle_a         = 0.0     # zapas zamrożony na czas rampy
+        self._grid_settle_overload_iters = 0  # kolejne przeciążenia mimo MIN_CURRENT_A w rampie
         self._hidden_charge_iters   = 0       # odczyty: moc i stan C przy statusie innym niż WORKING
         self._cp_c_logged           = False   # stan C bez WORKING już zalogowany
         # --- Auto naładowane (2026-10-22) ---
@@ -449,7 +430,7 @@ class EVChargerControl(hass.Hass):
         self._car_full              = False
         self._car_full_iters        = 0
         self._car_full_rechecks     = 0
-        # --- DIAG bug 2: śledzenie czy wallbox tkwi w WORKING+0W i czy DP 151 się zmienia ---
+        # --- Diagnostyka: WORKING+0W (fallback kompensacji) i zmiany DP 151 ---
         self._working_zero_power_streak = 0
         self._last_schedule_seen        = None
         # --- Zdrowie wallboxa (awaria 2026-08-11) ---
@@ -462,15 +443,11 @@ class EVChargerControl(hass.Hass):
         # nie wiadomo. Trzyma stan między iteracjami, bo _is_charger_frozen musi
         # wiedzieć, czy stojący pomiar to awaria, czy zwyczajnie puste gniazdo.
         self._last_car_connected     = None
-        # --- Automatyczny restart (awaria 2026-08-18/19) ---
-        self._reboot_attempts        = 0
-        self._reboot_cooldown        = 0   # iteracje do następnej dozwolonej próby
-        self._iters_healthy          = 0   # ile iteracji z rzędu wallbox jest zdrowy
-        self._reboot_no_cmd_logged   = False
-        # Trwałe, żeby restart AppDaemona w środku nocy nie wywołał drugiej
-        # profilaktyki tego samego dnia.
-        self._last_nightly_reboot_day = self._load_persistent_raw(
-            "ev_last_nightly_reboot", "")
+        # --- Ograniczenie szumu (HA helpery + logi) ---
+        self._last_helper_values     = {}
+        self._last_logged_summary    = None
+        self._iters_since_log        = 0
+        self._last_decide_mode       = None
 
     def initialize(self):
         self.log("EV Charger Control startuje...")
@@ -489,15 +466,12 @@ class EVChargerControl(hass.Hass):
         # (plus drugi odczyt) potrafiły blokować wątek dłużej niż interwał pętli.
         self._device.set_socketRetryLimit(1)
 
-        # --- DIAG bug 2: jednorazowy dump wszystkich DP na starcie ---
-        # Cel: discovery — może istnieje alternatywne pole z pomiarem mocy
-        # (DP 17 / DP 110 / inne typowe dla mierników Tuya), którego nie używamy.
         try:
             init_raw = self._device.status()
             init_dps = init_raw.get("dps", {})
-            self.log(f"DIAG INIT: pelny DPS = {json.dumps(init_dps, ensure_ascii=False)}")
+            self.log(f"INIT: pelny DPS = {json.dumps(init_dps, ensure_ascii=False)}")
         except Exception as e:
-            self.log(f"DIAG INIT: nie udalo sie pobrac pelnego DPS: {e}", level="WARNING")
+            self.log(f"INIT: nie udalo sie pobrac pelnego DPS: {e}", level="WARNING")
 
         if self._automation_enabled():
             self._clear_schedule()
@@ -510,12 +484,34 @@ class EVChargerControl(hass.Hass):
         self.log("EV Charger Control zainicjalizowany")
 
     # ------------------------------------------------------------------
-    # WYŁĄCZNIK AUTOMATYKI
+    # WYŁĄCZNIK AUTOMATYKI I PRZEŁĄCZNIKI TRYBÓW
     # ------------------------------------------------------------------
 
     def _automation_enabled(self):
         """Czy skrypt steruje wallboxem. Brak encji (None) znaczy "tak"."""
         return self.get_state(AUTOMATION_ENTITY) != "off"
+
+    def _negative_price_enabled(self):
+        """Czy tryb ujemnych cen (Pstryk) jest aktywny. Brak encji znaczy "tak"."""
+        return self.get_state(NEGATIVE_PRICE_ENTITY) != "off"
+
+    def _is_grid_outage(self):
+        """Czy dom pracuje wyspowo z magazynu (brak prądu z sieci)."""
+        return (self.get_state(SENSOR_INVERTER_STATUS) == EPS_INVERTER_STATUS
+                or self.get_state(GRID_OUTAGE_ENTITY) == "on")
+
+    def _reset_car_full(self):
+        """Wyzeruj wniosek 'auto pełne' i licznik ponownych prób."""
+        self._car_full          = False
+        self._car_full_iters    = 0
+        self._car_full_rechecks = 0
+
+    def _reset_switch_retries(self):
+        """Wyzeruj liczniki ponowień komend START/STOP."""
+        self._switch_mismatch_iters = 0
+        self._start_retries         = 0
+        self._stop_retries          = 0
+        self._start_giveup_iters    = 0
 
     def _on_automation_toggle(self, entity, attribute, old, new, kwargs):
         if new not in ("on", "off") or new == old:
@@ -526,6 +522,7 @@ class EVChargerControl(hass.Hass):
             if self.get_state(EMERGENCY_MODE_ENTITY) == "on":
                 # Tryb awaryjny to część automatyki. Zostawiony włączony
                 # odpaliłby się sam po jej powrocie, bez niczyjej decyzji.
+                self._clear_emergency_end_time()
                 self.call_service("input_boolean/turn_off",
                                   entity_id=EMERGENCY_MODE_ENTITY)
         else:
@@ -534,9 +531,7 @@ class EVChargerControl(hass.Hass):
         # zmieniał prąd i START/STOP w aplikacji. Bez wyzerowania dedup uznałby
         # po powrocie, że komendy już poszły, i czekał na cykl ponowień.
         self._forget_sent_commands()
-        self._car_full       = False
-        self._car_full_iters = 0
-        self._car_full_rechecks = 0
+        self._reset_car_full()
         # Od razu, nie za 30 s - przełącznik ma działać natychmiast: dashboard
         # pokazuje nowy tryb, a po włączeniu skrypt od razu obejmuje stery.
         self._main_loop({})
@@ -548,18 +543,35 @@ class EVChargerControl(hass.Hass):
         self._last_sent_current      = -1
         self._pending_current        = -1
         self._pending_iters          = 0
-        self._switch_mismatch_iters  = 0
         self._current_mismatch_iters = 0
-        self._start_retries          = 0
-        self._stop_retries           = 0
-        self._start_giveup_iters     = 0
         self._wake_attempts          = 0
+        self._reset_switch_retries()
 
     # ------------------------------------------------------------------
     # EMERGENCY
     # ------------------------------------------------------------------
 
+    def _load_emergency_end_time(self):
+        """Odczytaj zapisany koniec trybu awaryjnego, żeby przeżył restart AppDaemona."""
+        raw = self._load_persistent_raw("ev_emergency_end", None)
+        if not raw or not isinstance(raw, str):
+            return None
+        try:
+            end_dt = datetime.datetime.fromisoformat(raw)
+        except (ValueError, TypeError):
+            return None
+        if datetime.datetime.now() < end_dt:
+            return end_dt
+        return None
+
+    def _clear_emergency_end_time(self):
+        self._emergency_end_time = None
+        if self._persist_cache.get("ev_emergency_end") is not None:
+            self._save_persistent("ev_emergency_end", None)
+
     def _on_emergency_toggle(self, entity, attribute, old, new, kwargs):
+        if new not in ("on", "off") or new == old:
+            return
         if new == "on":
             if not self._automation_enabled():
                 # Nic by nie zrobił, a udawałby, że działa. Odbija na "off",
@@ -567,24 +579,23 @@ class EVChargerControl(hass.Hass):
                 self.log("Tryb awaryjny zignorowany: automatyka wylaczona. "
                          "Laduj recznie ze Smart Life albo wlacz automatyke.",
                          level="WARNING")
-                self._emergency_end_time = None
+                self._clear_emergency_end_time()
                 self.call_service("input_boolean/turn_off",
                                   entity_id=EMERGENCY_MODE_ENTITY)
                 return
             hours = self._get_emergency_hours()
             self._emergency_end_time = datetime.datetime.now() + datetime.timedelta(hours=hours)
+            self._save_persistent("ev_emergency_end", self._emergency_end_time.isoformat())
             self.log(f"EMERGENCY START: {hours}h, koniec o {self._emergency_end_time.strftime('%H:%M')}")
             self._clear_schedule()
             self._last_sent_switch  = None
             self._last_sent_current = -1
+            self._wake_attempts     = 0
             # Człowiek mówi "ładuj" - wcześniejszy wniosek "auto pełne" nie wiąże.
-            self._car_full       = False
-            self._car_full_iters = 0
-            self._car_full_rechecks = 0
+            self._reset_car_full()
         else:
-            self._emergency_end_time = None
+            self._clear_emergency_end_time()
             self.log("EMERGENCY STOP: powrót do trybu normalnego")
-            self._charger_active   = False
             self._last_sent_switch = None
 
     def _get_emergency_hours(self):
@@ -603,7 +614,7 @@ class EVChargerControl(hass.Hass):
         if datetime.datetime.now() > self._emergency_end_time:
             self.log("EMERGENCY: czas minął, wyłączam tryb awaryjny")
             self.call_service("input_boolean/turn_off", entity_id=EMERGENCY_MODE_ENTITY)
-            self._emergency_end_time = None
+            self._clear_emergency_end_time()
             return False
         return True
 
@@ -619,7 +630,7 @@ class EVChargerControl(hass.Hass):
         self._apply_decision(mode, target_current, charger_data)
         self._update_diag(charger_data, mode)
         self._update_health(charger_data, mode)
-        self._maybe_nightly_reboot(charger_data, mode)
+        self._ensure_history_published()
         self._update_sensors(charger_data, ha_data, mode, target_current)
         self._update_ha_helpers(charger_data, ha_data, mode, target_current)
 
@@ -638,6 +649,9 @@ class EVChargerControl(hass.Hass):
         który bez streaka przestawał podstawiać ostatnią znaną moc i skrypt
         STOPował realnie trwającą sesję.
         """
+        if not charger_data["online"]:
+            return   # brak łączności nie kasuje streaka ani stanu harmonogramu
+
         worker_no_power = (charger_data["status"] in CHARGER_WORKING_STATES
                            and charger_data["power_w"] == 0)
 
@@ -738,15 +752,12 @@ class EVChargerControl(hass.Hass):
                 self.log(f"Auto odlaczone od ladowarki (Control Pilot {cp}V)")
             self._last_car_connected = polaczone
 
-        if mode in (MANUAL_MODE, CAR_FULL_MODE):
-            # MANUAL: skrypt nie steruje, więc nie ma czego oceniać: stojący pomiar
-            # przy ręcznej sesji to nie powód do restartu, a komend bez efektu
-            # nie ma, bo żadnych nie wysyłamy. CAR_FULL: auto nie chce prądu,
-            # więc stojący pomiar to postój, a okno tolerancji po próbach
-            # STARTu nie może z niego zrobić alarmu. Liczniki jak po długim postoju -
-            # po powrocie automatyki diagnostyka startuje od zera, zamiast
-            # alarmować w pierwszej iteracji. Ewentualne wcześniejsze
-            # powiadomienie o awarii zostaje: nie wiemy, czy minęła.
+        if mode in (MANUAL_MODE, CAR_FULL_MODE, EPS_MODE):
+            # MANUAL: skrypt nie steruje. CAR_FULL: auto nie chce prądu.
+            # EPS_BACKUP: brak sieci, ładowanie celowo wstrzymane.
+            # Liczniki jak po długim postoju - po powrocie diagnostyka startuje
+            # od zera, zamiast alarmować w pierwszej iteracji. Ewentualne
+            # wcześniejsze powiadomienie o awarii zostaje: nie wiemy, czy minęła.
             self._iters_since_active_mode = HEALTH_ACTIVE_GRACE_ITERS + 1
             self._frozen_metrics_streak   = 0
             self._unresponsive_cmds       = 0
@@ -780,23 +791,6 @@ class EVChargerControl(hass.Hass):
         unresponsive = self._unresponsive_cmds >= UNRESPONSIVE_CMD_THRESHOLD
         chory        = frozen or unresponsive
 
-        # Cooldown i licznik zdrowia biegną w każdej iteracji, niezależnie od
-        # tego, czy akurat alarmujemy — to one decydują, kiedy wolno ponowić
-        # restart i kiedy uznać awarię za zamkniętą.
-        if self._reboot_cooldown > 0:
-            self._reboot_cooldown -= 1
-        if chory:
-            self._iters_healthy = 0
-        else:
-            self._iters_healthy += 1
-            if (self._reboot_attempts
-                    and self._iters_healthy >= REBOOT_ATTEMPTS_RESET_ITERS):
-                self.log(
-                    f"Wallbox pracuje poprawnie od "
-                    f"{self._iters_healthy * UPDATE_INTERVAL_S // 60} min — "
-                    f"zeruje licznik restartow ({self._reboot_attempts} w tej awarii)")
-                self._reboot_attempts = 0
-
         if chory:
             powody = []
             if frozen:
@@ -811,12 +805,6 @@ class EVChargerControl(hass.Hass):
                 )
             opis = ", ".join(powody)
 
-            # Najpierw automat, dopiero potem człowiek. Restart jest jedynym
-            # znanym lekarstwem, a skrypt wie o awarii 22 godziny wcześniej
-            # niż domownik zajrzy do panelu HA.
-            if self._try_auto_reboot(opis, raw):
-                return
-
             if not self._health_notified:
                 self._health_notified = True
                 # Skutek zależy od trybu: w nocy nie ma żadnej nadwyżki PV.
@@ -830,7 +818,11 @@ class EVChargerControl(hass.Hass):
                         and charger_data["status"] not in CHARGER_WORKING_STATES):
                     skutek += ("Jeśli auto jest naładowane albo ma limit lub "
                                "harmonogram ładowania, to nie awaria. ")
-                tekst = "Ładowarka nie reaguje: " + opis + ". " + skutek + self._reboot_hint()
+                tekst = (
+                    "Ładowarka nie reaguje: " + opis + ". " + skutek
+                    + "Lekarstwo: Smart Life -> ładowarka -> Settings -> Reboot "
+                    + "(NIE Reset to Factory)."
+                )
                 self.log(f"AWARIA WALLBOXA: {tekst} "
                          f"DP102_raw={raw!r}", level="ERROR")
                 self._notify_problem(tekst)
@@ -839,19 +831,6 @@ class EVChargerControl(hass.Hass):
             self._health_notified = False
             self.log("Wallbox wrócił do pracy — kasuję powiadomienie o awarii")
             self._dismiss_problem()
-
-    def _reboot_hint(self):
-        """Co ma zrobić człowiek — zależnie od tego, czy automat miał czym próbować."""
-        if REBOOT_DP is None:
-            return ("Lekarstwo: Smart Life -> ładowarka -> Settings -> Reboot "
-                    "(NIE Reset to Factory).")
-        if self._reboot_attempts >= REBOOT_MAX_ATTEMPTS:
-            return (f"Automat restartował ładowarkę {self._reboot_attempts}x bez skutku — "
-                    f"to nie jest zwykłe zawieszenie firmware'u. Sprawdź wallbox "
-                    f"na miejscu (dioda, wyłącznik nadprądowy, wtyczka w aucie).")
-        return ("Automatyczny restart jest wyłączony "
-                f"({AUTO_REBOOT_ENTITY}). Lekarstwo ręczne: Smart Life -> "
-                "ładowarka -> Settings -> Reboot (NIE Reset to Factory).")
 
     def _is_charger_frozen(self):
         """Zamrożony wallbox: DP 102 stoi, a my w ostatnich minutach chcieliśmy ładować.
@@ -869,129 +848,6 @@ class EVChargerControl(hass.Hass):
             return False
         return (self._frozen_metrics_streak >= FROZEN_METRICS_THRESHOLD
                 and self._iters_since_active_mode <= HEALTH_ACTIVE_GRACE_ITERS)
-
-    # ------------------------------------------------------------------
-    # AUTOMATYCZNY RESTART WALLBOXA
-    # ------------------------------------------------------------------
-
-    def _auto_reboot_enabled(self):
-        """Kill switch w HA. Brak encji (None) znaczy "włączone" — mechanizm ma
-        działać od razu po wdrożeniu, zanim helper powstanie w interfejsie."""
-        return self.get_state(AUTO_REBOOT_ENTITY) != "off"
-
-    def _try_auto_reboot(self, opis, raw):
-        """Zawieszony wallbox: spróbuj zrestartować, zanim zawołasz człowieka.
-
-        Zwraca True, gdy restart poszedł w tej iteracji — wtedy nie alarmujemy,
-        bo za 10 minut (REBOOT_COOLDOWN_ITERS) i tak ocenimy, czy pomogło:
-        detekcja zamrożenia liczy od zera, więc martwy wallbox sam się zgłosi.
-        """
-        if REBOOT_DP is None:
-            if not self._reboot_no_cmd_logged:
-                self._reboot_no_cmd_logged = True
-                self.log(
-                    "Auto-restart nieaktywny: nie znam jeszcze komendy restartu "
-                    "(REBOOT_DP=None). Zostaje powiadomienie dla czlowieka.",
-                    level="WARNING")
-            return False
-        if not self._auto_reboot_enabled():
-            return False
-        if self._reboot_cooldown > 0:
-            return False
-        if self._reboot_attempts >= REBOOT_MAX_ATTEMPTS:
-            return False
-
-        self._reboot_attempts += 1
-        self.log(
-            f"AWARIA WALLBOXA: {opis}. Restartuje automatycznie "
-            f"(proba {self._reboot_attempts}/{REBOOT_MAX_ATTEMPTS}). "
-            f"DP102_raw={raw!r}", level="ERROR")
-
-        if not self._reboot_charger(f"zawieszenie ({opis})"):
-            return False
-
-        if self._reboot_attempts == 1:
-            self._notify_push(
-                "EV: ładowarka zawieszona",
-                f"Wykryto zawieszenie ({opis}). Restartuję ładowarkę automatycznie. "
-                f"Odezwę się ponownie tylko wtedy, gdy nie pomoże.")
-        elif self._reboot_attempts >= REBOOT_MAX_ATTEMPTS:
-            self._notify_push(
-                "EV: restart nie pomaga",
-                f"To była {self._reboot_attempts}. próba restartu i ładowarka dalej "
-                f"nie reaguje. Trzeba sprawdzić wallbox na miejscu.")
-        return True
-
-    def _reboot_charger(self, powod):
-        """Wyślij komendę restartu. JEDYNE miejsce, które wie JAK to zrobić.
-
-        Wydzielone celowo: jeśli okaże się, że firmware nie wystawia restartu
-        po LAN i trzeba będzie odcinać zasilanie przekaźnikiem, zmienia się
-        wyłącznie ta metoda — cała logika kiedy/ile razy zostaje bez zmian.
-        """
-        if REBOOT_DP is None:
-            return False
-        try:
-            # ZBOCZE, nie sama wartość. DP restartu jest typu bool i wyzwala się
-            # zmianą stanu — samo wysłanie True nie robi nic, jeśli punkt już w
-            # tym stanie siedzi. A nigdy nie wiemy, czy siedzi: punkty tylko do
-            # zapisu nie raportują swojej wartości ani w lokalnym odczycie, ani
-            # w chmurze (x_do_charge pokazuje tam stan sprzed miesięcy, choć
-            # wysyłamy na niego START/STOP codziennie). Bez pauzy urządzenie
-            # potrafi połknąć obie zmiany jako jedną paczkę.
-            self._device.set_value(REBOOT_DP, not REBOOT_DP_VALUE)
-            time.sleep(REBOOT_EDGE_GAP_S)
-            self._device.set_value(REBOOT_DP, REBOOT_DP_VALUE)
-        except Exception as e:
-            self.log(f"Restart wallboxa nie poszedl: {e}", level="ERROR")
-            return False
-
-        self.log(f"RESTART WALLBOXA wyslany ({powod})")
-        # Wallbox znika z sieci na ~1 min. Wszystko, co opisuje jego stan sprzed
-        # restartu, jest już nieaktualne — w szczególności dedup komend: po
-        # restarcie urządzenie nie pamięta naszego START-u ani zadanego prądu,
-        # więc bez wyzerowania skrypt uznałby, że komendy już wysłał, i zamilkł.
-        self._forget_sent_commands()
-        self._frozen_metrics_streak     = 0
-        self._last_metrics_raw          = None
-        self._unresponsive_cmds         = 0
-        self._working_zero_power_streak = 0
-        # Chmura Tuya wpycha harmonogram po każdym restarcie (2026-05-21,
-        # 2026-08-11, 2026-08-19) — niech licznik czyszczeń ma pełny limit.
-        self._schedule_clears           = 0
-        self._reboot_cooldown           = REBOOT_COOLDOWN_ITERS
-        return True
-
-    def _maybe_nightly_reboot(self, charger_data, mode=None):
-        """Profilaktyczny restart raz na dobę — higiena przeciw zawieszeniom.
-
-        Nie zastępuje restartu reaktywnego, tylko go uzupełnia: awaria z 18.08
-        zaczęła się w środku dnia, więc sama profilaktyka poranna uratowałaby
-        wtedy dokładnie nic.
-        """
-        if REBOOT_NIGHTLY_HOUR is None or REBOOT_DP is None:
-            return
-        if mode == MANUAL_MODE:
-            return   # przy ręcznym sterowaniu wallbox należy do człowieka
-        if not self._auto_reboot_enabled():
-            return
-        now = datetime.datetime.now()
-        if now.hour != REBOOT_NIGHTLY_HOUR:
-            return
-        day = now.strftime("%Y-%m-%d")
-        if self._last_nightly_reboot_day == day:
-            return
-        if not charger_data["online"]:
-            return
-        # Realnie płynący prąd jest jedynym powodem, by odpuścić: w trybie
-        # zimowym auto ładuje się nocą. Sam status WORKING nie wystarcza —
-        # zawieszony wallbox też go pokazuje, a jego akurat restartować warto.
-        if charger_data["power_w"] > 0:
-            return
-
-        self._last_nightly_reboot_day = day
-        self._save_persistent("ev_last_nightly_reboot", day)
-        self._reboot_charger("profilaktyka nocna")
 
     def _notify_push(self, tytul, tresc):
         """Push na telefon. Panel HA zostaje jako drugi kanał — awaria
@@ -1043,8 +899,7 @@ class EVChargerControl(hass.Hass):
             dps     = raw.get("dps", {})
             status  = str(dps.get(str(DP_STATUS), "unknown")).upper()
             current = int(dps.get(str(DP_CURRENT), 0))
-            schedule_raw = dps.get("151", "")               # DIAG bug 2
-            switch_raw   = dps.get(str(DP_SWITCH))          # DIAG bug 2
+            schedule_raw = dps.get("151", "")
             metrics_raw = dps.get(str(DP_METRICS), "{}")
             try:
                 metrics = json.loads(metrics_raw) if isinstance(metrics_raw, str) else metrics_raw
@@ -1062,8 +917,7 @@ class EVChargerControl(hass.Hass):
             power_w = (p1 + p2 + p3) * 100 if status in CHARGER_WORKING_STATES else 0
             self._device_error_count = 0
             return {"status": status, "current_a": current, "power_w": power_w,
-                    "metrics": metrics, "online": True,
-                    "schedule": schedule_raw, "switch": switch_raw,
+                    "online": True, "schedule": schedule_raw,
                     "metrics_raw": metrics_raw,
                     "cp_volts": cp_volts,
                     "car_connected": self._car_connected(cp_volts)}
@@ -1072,8 +926,7 @@ class EVChargerControl(hass.Hass):
             if self._device_error_count <= 3:
                 self.log(f"Blad polaczenia z ladowarka: {e}", level="WARNING")
             return {"status": "offline", "current_a": 0, "power_w": 0,
-                    "metrics": {}, "online": False,
-                    "schedule": None, "switch": None,
+                    "online": False, "schedule": None,
                     "metrics_raw": None,
                     "cp_volts": None, "car_connected": None}
 
@@ -1136,17 +989,23 @@ class EVChargerControl(hass.Hass):
             except (TypeError, ValueError):
                 return default
 
-        def power_kw(entity_id):
+        def power_kw_or_none(entity_id):
             # Solarman: W, SolaX: kW. Jednostka z atrybutu, brak = kW.
-            val = safe_float(entity_id)
+            val = safe_float(entity_id, default=None)
+            if val is None:
+                return None
             unit = self.get_state(entity_id, attribute="unit_of_measurement")
             return val / 1000.0 if unit == "W" else val
 
-        soc        = safe_float(SENSOR_SOC)
-        pv_power   = power_kw(SENSOR_PV_POWER)
-        load_power = power_kw(SENSOR_LOAD_POWER)
-        grid_power = power_kw(SENSOR_GRID_POWER)  # dodatni = eksport, ujemny = import
-        price      = safe_float(SENSOR_PRICE, default=9.99)
+        soc            = safe_float(SENSOR_SOC)
+        pv_power_opt   = power_kw_or_none(SENSOR_PV_POWER)
+        load_power_opt = power_kw_or_none(SENSOR_LOAD_POWER)
+        grid_power_opt = power_kw_or_none(SENSOR_GRID_POWER)  # dodatni = eksport, ujemny = import
+        grid_data_valid = (load_power_opt is not None and grid_power_opt is not None)
+        pv_power       = pv_power_opt if pv_power_opt is not None else 0.0
+        load_power     = load_power_opt if load_power_opt is not None else 0.0
+        grid_power     = grid_power_opt if grid_power_opt is not None else 0.0
+        price          = safe_float(SENSOR_PRICE, default=9.99)
 
         # Nadwyżka bez auta [kW] = min(eksport PCC, PV - dom).
         # Sofar: dodatni PCC = eksport do sieci, ujemny = import.
@@ -1174,12 +1033,20 @@ class EVChargerControl(hass.Hass):
             available_kw += power_w / 1000.0
 
         # Najbardziej obciążona faza bez auta [A] - dla ogranicznika przyłącza.
-        # Brak któregokolwiek odczytu = None, wtedy liczy się sama moc łączna.
+        # Prądy PCC z Sofara są bez znaku; jeśli mamy też podpisaną moc fazy
+        # (dodatni = eksport), faza eksportująca ma import 0 A, żeby słoneczny
+        # weekend G12W albo ujemna cena nie blokowały startu przez GRID_LIMIT.
+        # Brak któregokolwiek odczytu prądu = None, wtedy liczy się sama moc łączna.
         phase_a = [safe_float(e, default=None) for e in SENSOR_PCC_CURRENTS]
+        phase_p = [power_kw_or_none(e) for e in SENSOR_PCC_PHASE_POWERS]
         house_phase_a = None
         phase_now_a = None
         if all(a is not None for a in phase_a):
-            phase_now_a = max(phase_a)
+            import_phase_a = [
+                0.0 if (p is not None and p > 0) else a
+                for a, p in zip(phase_a, phase_p)
+            ]
+            phase_now_a = max(import_phase_a)
             house_phase_a = phase_now_a - ev_power_w / (PHASES * VOLTAGE)
 
         # Uśrednianie — wygładzamy migotanie ±0.x kW przez ostatnie 3 odczyty (90s)
@@ -1198,12 +1065,13 @@ class EVChargerControl(hass.Hass):
             "pv_power":         pv_power * 1000,
             "load_power":       load_power * 1000,
             "grid_power":       grid_power,
+            "grid_data_valid":  grid_data_valid,
             "avg_available_kw": avg_available_kw,
             # Bieżąca próbka obok średniej: ogranicznik przyłącza bierze
             # gorszą z dwóch, bo średnia z 90 s spóźnia się z nagłym poborem.
             "available_now_kw": available_kw,
             "house_phase_a":    house_phase_a,
-            # Faza razem z autem - realne obciążenie, bez kompensacji.
+            # Faza razem z autem - realne obciążenie (import), bez kompensacji.
             "phase_now_a":      phase_now_a,
             "surplus_w":        surplus_w,
             "price":            price,
@@ -1218,14 +1086,27 @@ class EVChargerControl(hass.Hass):
         self._grid_start_headroom = None
         if self._grid_settle_left > 0:
             self._grid_settle_left -= 1
+            if self._grid_settle_left == 0:
+                self._grid_settle_overload_iters = 0
 
         # 0. Automatyka wyłączona - steruje człowiek. Przed wszystkim innym,
-        # także przed trybem awaryjnym i zimowym: wyłącznik znaczy "nic".
+        # także przed EPS, trybem awaryjnym i zimowym: wyłącznik znaczy "nic".
         if not self._automation_enabled():
+            self._last_decide_mode = MANUAL_MODE
             return (MANUAL_MODE, 0)
 
         if not charger_data["online"]:
             return ("OFFLINE", 0)
+
+        # 0b. Brak prądu z sieci (praca wyspowa EPS z magazynu).
+        # Ładowanie auta z 15 kWh magazynu (falownik 8 kW EPS) grozi
+        # przeciążeniem falownika i zgaszeniem domu albo szybkim drenażem.
+        if self._is_grid_outage():
+            if self._last_decide_mode != EPS_MODE:
+                self.log("Tryb EPS_BACKUP: brak pradu z sieci (dom na magazynie) - zatrzymuje ladowanie",
+                         level="WARNING")
+                self._last_decide_mode = EPS_MODE
+            return (EPS_MODE, 0)
 
         charger_status = charger_data["status"]
 
@@ -1234,11 +1115,13 @@ class EVChargerControl(hass.Hass):
         # siedzą w CHARGER_READY_STATES), więc bez tego warunku skrypt startował
         # ładowanie do pustego gniazda: 25.08.2026 zrobił tak 72 razy.
         if charger_data.get("car_connected") is False:
+            self._last_decide_mode = "IDLE"
             return ("IDLE", 0)
 
         # Status spoza obu zbiorów — nieznany stan urządzenia
         if (charger_status not in CHARGER_READY_STATES
                 and charger_status not in CHARGER_WORKING_STATES):
+            self._last_decide_mode = "IDLE"
             return ("IDLE", 0)
 
         # Auto naładowane — nie prosimy o prąd, aż kabel wyjdzie. Co
@@ -1247,6 +1130,7 @@ class EVChargerControl(hass.Hass):
             self._car_full_iters += 1
             if (self._car_full_iters < CAR_FULL_RECHECK_ITERS
                     or self._car_full_rechecks >= CAR_FULL_MAX_RECHECKS):
+                self._last_decide_mode = CAR_FULL_MODE
                 return (CAR_FULL_MODE, 0)
             self._car_full       = False
             self._car_full_iters = 0
@@ -1263,15 +1147,21 @@ class EVChargerControl(hass.Hass):
                 (self._emergency_end_time - datetime.datetime.now()).total_seconds() / 60
             )
             if soc < SOC_EMERGENCY_MIN:
-                self.log(f"EMERGENCY: SOC={soc:.0f}% < {SOC_EMERGENCY_MIN}% — zatrzymuję")
+                if self._last_decide_mode != "BATTERY_PRIORITY":
+                    self.log(f"EMERGENCY: SOC={soc:.0f}% < {SOC_EMERGENCY_MIN}% — zatrzymuję")
+                    self._last_decide_mode = "BATTERY_PRIORITY"
                 return ("BATTERY_PRIORITY", 0)
-            self.log(f"Tryb EMERGENCY: prad={EMERGENCY_CURRENT_A}A, pozostalo={remaining_min}min")
+            if self._last_decide_mode != "EMERGENCY":
+                self.log(f"Tryb EMERGENCY: pulap={EMERGENCY_CURRENT_A}A, pozostalo={remaining_min}min")
+                self._last_decide_mode = "EMERGENCY"
             return self._limit_to_grid("EMERGENCY", EMERGENCY_CURRENT_A,
                                        ha_data, charger_data)
 
-        # 2. Ujemna cena energii
-        if price < NEGATIVE_PRICE_THRESHOLD:
-            self.log(f"Tryb NEGATIVE_PRICE: cena={price:.2f} zl/kWh")
+        # 2. Ujemna cena energii (opcjonalnie wyłączane po przejściu z Pstryk na G12W)
+        if self._negative_price_enabled() and price < NEGATIVE_PRICE_THRESHOLD:
+            if self._last_decide_mode != "NEGATIVE_PRICE":
+                self.log(f"Tryb NEGATIVE_PRICE: cena={price:.2f} zl/kWh")
+                self._last_decide_mode = "NEGATIVE_PRICE"
             return self._limit_to_grid("NEGATIVE_PRICE", NEGATIVE_PRICE_CURRENT_A,
                                        ha_data, charger_data)
 
@@ -1281,14 +1171,18 @@ class EVChargerControl(hass.Hass):
         if self.get_state(WINTER_MODE_ENTITY) == "on":
             now = datetime.datetime.now()
             if g12w_cheap(now):
-                self.log(f"Tryb WINTER_NIGHT: tania strefa G12W "
-                         f"({now.strftime('%a %H:%M')}), pulap={WINTER_MAX_CURRENT}A")
+                if self._last_decide_mode != "WINTER_NIGHT":
+                    self.log(f"Tryb WINTER_NIGHT: tania strefa G12W "
+                             f"({now.strftime('%a %H:%M')}), pulap={WINTER_MAX_CURRENT}A")
+                    self._last_decide_mode = "WINTER_NIGHT"
                 return self._limit_to_grid("WINTER_NIGHT", WINTER_MAX_CURRENT,
                                            ha_data, charger_data)
 
         # 4. Ochrona baterii
         if soc < SOC_THRESHOLD:
-            self.log(f"Tryb BATTERY_PRIORITY: SOC={soc:.0f}% < {SOC_THRESHOLD}%")
+            if self._last_decide_mode != "BATTERY_PRIORITY":
+                self.log(f"Tryb BATTERY_PRIORITY: SOC={soc:.0f}% < {SOC_THRESHOLD}%")
+                self._last_decide_mode = "BATTERY_PRIORITY"
             return ("BATTERY_PRIORITY", 0)
 
         # 5. Tryb solarny
@@ -1296,30 +1190,29 @@ class EVChargerControl(hass.Hass):
         charger_working   = charger_status in CHARGER_WORKING_STATES
         available_surplus = surplus
 
-        self.log(
-            f"SOC={soc:.0f}%, PV={ha_data['pv_power']:.0f}W, "
-            f"PCC={ha_data['grid_power']:.2f}kW (avg_dost={ha_data['avg_available_kw']:.2f}kW), "
-            f"nadwyzka={available_surplus:.0f}W, "
-            f"ladowarka={charger_status}, cena={price:.2f}"
-        )
-
         if charger_working:
             if available_surplus < STOP_SURPLUS_W:
-                self.log(f"SOLAR->IDLE: nadwyzka={available_surplus:.0f}W < {STOP_SURPLUS_W}W")
+                self.log(f"SOLAR->IDLE: nadwyzka={available_surplus:.0f}W < {STOP_SURPLUS_W}W "
+                         f"(PV={ha_data['pv_power']:.0f}W, PCC={ha_data['grid_power']:.2f}kW)")
+                self._last_decide_mode = "IDLE"
                 return ("IDLE", 0)
-            else:
-                target = self._smooth_current(available_surplus)
-                self.log(f"SOLAR: reguluję do {target}A")
-                return ("SOLAR", target)
+            target = self._smooth_current(available_surplus)
+            if self._last_decide_mode != "SOLAR" or target != self._last_sent_current:
+                self.log(f"SOLAR: cel={target}A (SOC={soc:.0f}%, PV={ha_data['pv_power']:.0f}W, "
+                         f"PCC={ha_data['grid_power']:.2f}kW, nadwyzka={available_surplus:.0f}W)")
+                self._last_decide_mode = "SOLAR"
+            return ("SOLAR", target)
         else:
             if available_surplus >= START_SURPLUS_W:
                 # Start sesji — bez wygładzania, bierzemy pełną dostępną moc
                 self._pending_current, self._pending_iters = -1, 0
                 target = self._surplus_to_current(available_surplus)
-                self.log(f"SOLAR: startuję {target}A (nadwyzka={available_surplus:.0f}W)")
+                self.log(f"SOLAR: startuję {target}A (nadwyzka={available_surplus:.0f}W, "
+                         f"PV={ha_data['pv_power']:.0f}W, PCC={ha_data['grid_power']:.2f}kW)")
+                self._last_decide_mode = "SOLAR"
                 return ("SOLAR", target)
-            else:
-                return ("IDLE", 0)
+            self._last_decide_mode = "IDLE"
+            return ("IDLE", 0)
 
     def _track_car(self, charger_data):
         """Co auto robiło w bieżącym podłączeniu kabla (dla stanu CAR_FULL)."""
@@ -1327,18 +1220,14 @@ class EVChargerControl(hass.Hass):
             if self._car_full:
                 self.log("Auto odpiete - koniec stanu CAR_FULL")
             self._car_drew_power = False
-            self._car_full       = False
-            self._car_full_iters = 0
-            self._car_full_rechecks = 0
+            self._reset_car_full()
             self._wake_attempts  = 0
             return
         if charger_data["power_w"] > 0:
             self._car_drew_power = True
-            self._car_full_rechecks = 0
             if self._car_full:
                 self.log("Auto znow pobiera prad - koniec stanu CAR_FULL")
-                self._car_full       = False
-                self._car_full_iters = 0
+            self._reset_car_full()
 
     def _set_car_full(self, powod):
         self._car_full       = True
@@ -1379,6 +1268,16 @@ class EVChargerControl(hass.Hass):
         if self._grid_settle_left > 0:
             return self._hold_during_settle(mode, cap_a, ha_data)
 
+        # Fail-safe: gdy Solarman nie daje danych mocy (unavailable/unknown),
+        # nie zakładamy 0 W domu i nie puszczamy pełnego prądu na ślepo.
+        if not ha_data.get("grid_data_valid", True):
+            self._grid_up_iters = 0
+            if self._grid_limited:
+                return (GRID_LIMIT_MODE, 0)
+            self.log(f"Przylacze: brak danych mocy z falownika - ograniczam {mode} "
+                     f"do {MIN_CURRENT_A}A", level="WARNING")
+            return (mode, min(cap_a, MIN_CURRENT_A))
+
         headroom = self._grid_headroom_a(ha_data)
 
         # Wallbox zaczął sam (kabel włożony przy aktywnym trybie): ten sam
@@ -1391,6 +1290,7 @@ class EVChargerControl(hass.Hass):
             self._grid_limited      = False
             self._grid_settle_a     = headroom
             self._grid_settle_left  = START_SETTLE_ITERS
+            self._grid_settle_overload_iters = 0
             self.log(f"Przylacze: sesja bez START-u ze skryptu - rampa z zapasu {headroom:.1f}A")
             return self._hold_during_settle(mode, cap_a, ha_data)
 
@@ -1437,19 +1337,38 @@ class EVChargerControl(hass.Hass):
         """Rampa po START: prąd z zapasu sprzed startu, chyba że sieć jest pełna.
 
         Tu nie da się oddzielić auta od domu, więc patrzymy na całość z licznika:
-        to, co widzi zabezpieczenie, razem z autem.
+        to, co widzi zabezpieczenie, razem z autem. Gdy przeciążenie nie znika
+        nawet przy MIN_CURRENT_A przez GRID_STOP_CONFIRM_ITERS, kończymy rampę
+        i przechodzimy w GRID_LIMIT (STOP).
         """
         self._grid_low_iters = 0
         self._grid_up_iters = 0
+        if not ha_data.get("grid_data_valid", True):
+            self._grid_settle_a = min(self._grid_settle_a, MIN_CURRENT_A)
+            return (mode, min(cap_a, MIN_CURRENT_A))
         import_w = -ha_data.get("grid_power", 0.0) * 1000
         phase_a = ha_data.get("phase_now_a")
         overloaded = (import_w > GRID_LIMIT_W - GRID_LIMIT_MARGIN_W
                       or (phase_a is not None
                           and phase_a > PHASE_LIMIT_A - PHASE_LIMIT_MARGIN_A))
-        if overloaded and self._grid_settle_a > MIN_CURRENT_A:
-            self._grid_settle_a = MIN_CURRENT_A
-            self.log(f"Przylacze: pelne w czasie rampy (import {import_w:.0f}W, "
-                     f"faza {phase_a}A) - schodze do {MIN_CURRENT_A}A")
+        if overloaded:
+            if self._grid_settle_a > MIN_CURRENT_A:
+                self._grid_settle_a = MIN_CURRENT_A
+                self._grid_settle_overload_iters = 1
+                self.log(f"Przylacze: pelne w czasie rampy (import {import_w:.0f}W, "
+                         f"faza {phase_a}A) - schodze do {MIN_CURRENT_A}A")
+            else:
+                self._grid_settle_overload_iters += 1
+                if self._grid_settle_overload_iters >= GRID_STOP_CONFIRM_ITERS:
+                    self._grid_settle_left = 0
+                    self._grid_settle_overload_iters = 0
+                    self._grid_limited = True
+                    self.log(f"Przylacze: pelne w czasie rampy mimo {MIN_CURRENT_A}A "
+                             f"(import {import_w:.0f}W, faza {phase_a}A) - wstrzymuje {mode}",
+                             level="WARNING")
+                    return (GRID_LIMIT_MODE, 0)
+        else:
+            self._grid_settle_overload_iters = 0
         return (mode, min(cap_a, max(MIN_CURRENT_A, int(self._grid_settle_a))))
 
     def _surplus_to_current(self, surplus_w, last_a=None):
@@ -1509,6 +1428,13 @@ class EVChargerControl(hass.Hass):
     # ------------------------------------------------------------------
 
     def _apply_decision(self, mode, target_current, charger_data):
+        # Brak łączności = brak wiedzy o stanie wallboxa. Nie nadpisujemy
+        # _last_charger_status, _last_sent_switch ani liczników awarii, żeby
+        # chwilowy zanik Wi-Fi nie udawał startu nowej sesji ani nie kasował
+        # nieodpowiadających komend.
+        if not charger_data["online"] or mode == "OFFLINE":
+            return
+
         charger_status  = charger_data["status"]
         charger_working = charger_status in CHARGER_WORKING_STATES
 
@@ -1518,10 +1444,7 @@ class EVChargerControl(hass.Hass):
         # kasowanie go przy każdym przeskoku dałoby lawinę komend.
         if charger_status != self._last_charger_status:
             if self._last_charger_status is not None:
-                self._start_retries         = 0
-                self._stop_retries          = 0
-                self._start_giveup_iters    = 0
-                self._switch_mismatch_iters = 0
+                self._reset_switch_retries()
                 # Sesja ruszyła bez naszej komendy: zapamiętany STOP jest
                 # nieaktualny. Inaczej pierwszy STOP czekał 90 s na ścieżkę
                 # ponowień, z fałszywym "STOP bez efektu" (7.11 i 8.11.2026).
@@ -1553,9 +1476,7 @@ class EVChargerControl(hass.Hass):
                     # po przerwie wracamy do prób zamiast milczeć do wieczora.
                     self._start_giveup_iters += 1
                     if self._start_giveup_iters >= START_RETRY_COOLDOWN_ITERS:
-                        self._start_giveup_iters    = 0
-                        self._start_retries         = 0
-                        self._switch_mismatch_iters = 0
+                        self._reset_switch_retries()
                         self.log(
                             f"Cooldown {START_RETRY_COOLDOWN_ITERS * UPDATE_INTERVAL_S // 60} "
                             f"min minal — wracam do prob STARTu")
@@ -1597,14 +1518,11 @@ class EVChargerControl(hass.Hass):
                 if self._try_wake_session(charger_data):
                     return   # cykl budzenia zajął tę iterację
                 # Stan zgadza się z intencją — wyzeruj liczniki ponowień.
-                self._charger_active        = True
-                self._switch_mismatch_iters = 0
-                self._start_retries         = 0
-                self._stop_retries          = 0
-                self._unresponsive_cmds     = 0
+                self._reset_switch_retries()
+                self._unresponsive_cmds = 0
 
-        elif mode in ("BATTERY_PRIORITY", "IDLE", "OFFLINE",
-                      GRID_LIMIT_MODE, CAR_FULL_MODE):
+        elif mode in ("BATTERY_PRIORITY", "IDLE", GRID_LIMIT_MODE,
+                      CAR_FULL_MODE, EPS_MODE):
             if charger_working:
                 if self._last_sent_switch is not False:
                     if self._set_switch(False):
@@ -1633,13 +1551,10 @@ class EVChargerControl(hass.Hass):
                                 f"wallbox laduje mimo trybu {mode}. Przestaje klikac "
                                 f"stycznikiem; sprawdz wallboxa (Reboot z Smart Life?)",
                                 level="ERROR")
-                self._charger_active     = False
                 self._session_start_time = None
                 # Sesja zamknięta — nie przenoś oczekującej zmiany prądu na następną
                 self._pending_current, self._pending_iters = -1, 0
             else:
-                if self._charger_active:
-                    self._charger_active = False
                 # Ładowarka stoi i o to nam chodziło — stan spójny z intencją
                 # "wyłączone". Zapamiętanie tego sprawia, że po powrocie nadwyżki
                 # START pójdzie od razu, a nie dopiero po cyklu ponowień.
@@ -1650,11 +1565,9 @@ class EVChargerControl(hass.Hass):
                         and charger_data.get("car_connected") is not False
                         and not self._set_switch(False)):
                     return   # porażka wysyłki: retry za 30 s
-                self._last_sent_switch      = False
-                self._switch_mismatch_iters = 0
-                self._start_retries         = 0
-                self._stop_retries          = 0
-                self._unresponsive_cmds     = 0
+                self._last_sent_switch  = False
+                self._reset_switch_retries()
+                self._unresponsive_cmds = 0
 
     def _verify_current(self, charger_data):
         """Czy wallbox faktycznie przyjął zadany prąd (DP 150).
@@ -1723,12 +1636,12 @@ class EVChargerControl(hass.Hass):
         if not self._set_switch(True):
             return False
         if self._grid_start_headroom is not None:
-            self._grid_settle_a     = self._grid_start_headroom
-            self._grid_settle_left  = START_SETTLE_ITERS
-            self._grid_start_headroom = None
+            self._grid_settle_a              = self._grid_start_headroom
+            self._grid_settle_left           = START_SETTLE_ITERS
+            self._grid_settle_overload_iters = 0
+            self._grid_start_headroom        = None
         self._last_sent_switch      = True
         self._switch_mismatch_iters = 0
-        self._charger_active        = True
         if self._session_start_time is None:
             self._session_start_time  = datetime.datetime.now()
             self._current_session_kwh = 0.0
@@ -1772,6 +1685,7 @@ class EVChargerControl(hass.Hass):
 
     def _update_energy_counters(self, charger_data):
         now = datetime.datetime.now()
+        now_mono = time.monotonic()
         current_ym = now.strftime("%Y-%m")
         if current_ym != self._last_ym:
             # Przełom miesiąca — zarchiwizuj zamknięty miesiąc PRZED wyzerowaniem.
@@ -1786,22 +1700,28 @@ class EVChargerControl(hass.Hass):
             self._save_persistent_many({
                 "ev_last_ym":          current_ym,
                 "ev_month_energy_kwh": self._month_energy_kwh,
-            })
+                "ev_total_energy_kwh": self._total_energy_kwh,
+            }, flush=True)
         # Sesja rozpoczęta bez naszego START-u (Smart Life, przycisk na
         # wallboxie). Dotąd sesję otwierał tylko _send_start(), więc przy
         # ładowaniu z ręki licznik ciągnął energię poprzednich sesji (22.09
         # dashboard pokazywał 53 kWh "sesji"). Zbocze statusu, a nie sam
         # WORKING: po naszym STOPie wallbox potrafi ładować jeszcze ~2 min,
         # i to jest ogon tej samej sesji, a nie nowa.
-        if (charger_data["status"] in CHARGER_WORKING_STATES
+        if (charger_data["online"]
+                and charger_data["status"] in CHARGER_WORKING_STATES
                 and self._session_start_time is None
                 and self._last_charger_status is not None
                 and self._last_charger_status not in CHARGER_WORKING_STATES):
             self._session_start_time  = now
             self._current_session_kwh = 0.0
             self.log("Nowa sesja bez START-u ze skryptu (Smart Life / przycisk)")
-        if self._last_update_time is not None and charger_data["online"]:
-            dt_hours   = (now - self._last_update_time).total_seconds() / 3600.0
+        if self._last_update_mono is not None and charger_data["online"]:
+            # Zegar monotoniczny + górny limit dt: zmiana czasu (DST w marcu:
+            # 02:00 -> 03:00 w sezonie zimowym G12W) albo skok NTP nie może
+            # wstrzyknąć godziny widmowej energii w jednej iteracji.
+            dt_s = max(0.0, min(now_mono - self._last_update_mono, MAX_ENERGY_DT_S))
+            dt_hours = dt_s / 3600.0
             energy_kwh = (charger_data["power_w"] * dt_hours) / 1000.0
             if energy_kwh > 0:
                 self._current_session_kwh += energy_kwh
@@ -1810,7 +1730,7 @@ class EVChargerControl(hass.Hass):
                 self._save_persistent_many({
                     "ev_month_energy_kwh": self._month_energy_kwh,
                     "ev_total_energy_kwh": self._total_energy_kwh,
-                })
+                }, flush=False)
             if (charger_data["status"] not in CHARGER_WORKING_STATES
                     and self._session_start_time is not None):
                 duration = (now - self._session_start_time).total_seconds() / 60.0
@@ -1819,13 +1739,14 @@ class EVChargerControl(hass.Hass):
                     f"czas: {duration:.0f} min"
                 )
                 self._session_start_time = None
-        self._last_update_time = now
-        self._last_power_w     = charger_data["power_w"]
-        if charger_data["power_w"] > 0:
-            self._last_nonzero_power_w = charger_data["power_w"]
-        elif charger_data["status"] not in CHARGER_WORKING_STATES:
-            # Sesja realnie stoi — nie ma czego kompensować przy następnym starcie.
-            self._last_nonzero_power_w = 0.0
+                self._flush_persistent()
+        self._last_update_mono = now_mono
+        if charger_data["online"]:
+            if charger_data["power_w"] > 0:
+                self._last_nonzero_power_w = charger_data["power_w"]
+            elif charger_data["status"] not in CHARGER_WORKING_STATES:
+                # Sesja realnie stoi — nie ma czego kompensować przy następnym starcie.
+                self._last_nonzero_power_w = 0.0
         # Zapamiętaj stan liczników miesięcznych — posłuży za snapshot
         # "koniec miesiąca" przy najbliższym przełomie.
         self._um_snapshot = self._read_um_snapshot()
@@ -1849,16 +1770,23 @@ class EVChargerControl(hass.Hass):
 
     def _archive_month(self, ym, ev_kwh):
         """Zapisz zamknięty miesiąc do trwałego archiwum i opublikuj sensor."""
-        # Preferuj snapshot z poprzedniej iteracji; po restarcie AppDaemona
-        # snapshot jest pusty — wtedy sięgnij po atrybut last_period utility_meter.
-        snap = self._um_snapshot or self._read_um_last_period()
+        # Preferuj snapshot z poprzedniej iteracji, ale TYLKO jeśli zawiera
+        # realne wartości (słownik z samymi None w Pythonie ma bool == True!).
+        # Po restarcie AppDaemona albo przy unavailable HA sięgamy po last_period.
+        has_snap = bool(self._um_snapshot) and any(
+            v is not None for v in self._um_snapshot.values()
+        )
+        snap = self._um_snapshot if has_snap else self._read_um_last_period()
         produkcja = snap.get("produkcja")
         zuzycie   = snap.get("zuzycie")
         imp       = snap.get("import")
         eksport   = snap.get("eksport")
         samowyst  = None
         if isinstance(zuzycie, (int, float)) and zuzycie > 0 and isinstance(imp, (int, float)):
-            samowyst = round((zuzycie - imp) / zuzycie * 100, 1)
+            # Zimą ładowanie magazynu z sieci potrafi dać import > zużycie domu;
+            # ograniczamy wynik do sensownego zakresu 0–100%.
+            raw_pct = (zuzycie - imp) / zuzycie * 100.0
+            samowyst = round(max(0.0, min(100.0, raw_pct)), 1)
         record = {
             "ym":                 ym,
             "ev_kwh":             round(ev_kwh, 2),
@@ -1903,6 +1831,13 @@ class EVChargerControl(hass.Hass):
                 out[key] = None
         return out
 
+    def _ensure_history_published(self):
+        """Odtwórz sensor historii, jeśli zniknął po restarcie samego HA Core."""
+        if not os.environ.get("SUPERVISOR_TOKEN"):
+            return
+        if self.get_state(HISTORY_SENSOR) in (None, "unknown", "unavailable"):
+            self._publish_history()
+
     def _publish_history(self, history=None):
         """Opublikuj sensor.ev_historia_miesieczna z całym archiwum w atrybutach.
 
@@ -1911,8 +1846,8 @@ class EVChargerControl(hass.Hass):
         / 10 lat) nie zmieści się też w `input_text` (limit 255 znaków). Dlatego
         publikujemy bezpośrednim POST-em do REST API rdzenia przez proxy supervisora
         — to przyjmuje pełen payload (zweryfikowane: HTTP 201). Encja jest odtwarzana
-        przy każdym initialize() (czyli też po restarcie HA, gdy AppDaemon się
-        przełącza). Źródłem prawdy pozostaje `ev_history` w pliku persistent.
+        przy każdym initialize() oraz automatycznie w pętli, jeśli zniknie po
+        restarcie HA Core. Źródłem prawdy pozostaje `ev_history` w pliku persistent.
         """
         if history is None:
             history = self._load_persistent_raw("ev_history", [])
@@ -1973,11 +1908,23 @@ class EVChargerControl(hass.Hass):
         ramp_str = (f", rampa={self._grid_settle_left}, "
                     f"DP102_raw={charger_data.get('metrics_raw')!r}"
                     if self._grid_settle_left > 0 else "")
-        self.log(
-            f"Sensory: status={charger_data['status']}, moc={charger_data['power_w']:.0f}W, "
-            f"tryb={mode}, prad_cel={target_current}A, sesja={self._current_session_kwh:.3f}kWh, "
-            f"cp={charger_data.get('cp_volts')}V{streak_str}{ramp_str}"
+        # Logujemy od razu przy zmianie stanu/trybu/prądu/mocy (krok 500 W)
+        # lub w trakcie rampy, a w spoczynku jako heartbeat co LOG_HEARTBEAT_ITERS.
+        summary_key = (
+            charger_data["status"], mode, target_current,
+            int(round(charger_data["power_w"] / 500.0)), bool(streak_str),
         )
+        self._iters_since_log += 1
+        if (summary_key != self._last_logged_summary
+                or ramp_str
+                or self._iters_since_log >= LOG_HEARTBEAT_ITERS):
+            self._last_logged_summary = summary_key
+            self._iters_since_log = 0
+            self.log(
+                f"Sensory: status={charger_data['status']}, moc={charger_data['power_w']:.0f}W, "
+                f"tryb={mode}, prad_cel={target_current}A, sesja={self._current_session_kwh:.3f}kWh, "
+                f"cp={charger_data.get('cp_volts')}V{streak_str}{ramp_str}"
+            )
 
     def _update_ha_helpers(self, charger_data, ha_data, mode, target_current):
         try:
@@ -2000,15 +1947,17 @@ class EVChargerControl(hass.Hass):
                 "soc":                     ha_data["soc"],
                 "emergency_remaining_min": emergency_remaining_min,
             }, separators=(",", ":"))
-            self.call_service("input_text/set_value",
-                entity_id="input_text.ev_charger_status",
-                value=charger_data["status"])
-            self.call_service("input_text/set_value",
-                entity_id="input_text.ev_charger_mode",
-                value=mode)
-            self.call_service("input_text/set_value",
-                entity_id="input_text.ev_data",
-                value=data)
+            # Wysyłamy tylko zmienione wartości — w spoczynku oszczędza ~85%
+            # wywołań serwisów na szynie zdarzeń HA.
+            for entity_id, value in (
+                ("input_text.ev_charger_status", charger_data["status"]),
+                ("input_text.ev_charger_mode",   mode),
+                ("input_text.ev_data",           data),
+            ):
+                if self._last_helper_values.get(entity_id) != value:
+                    self.call_service("input_text/set_value",
+                                      entity_id=entity_id, value=value)
+                    self._last_helper_values[entity_id] = value
         except Exception as e:
             self.log(f"Blad zapisu helperow: {e}", level="WARNING")
 
@@ -2024,7 +1973,8 @@ class EVChargerControl(hass.Hass):
             if not os.path.exists(_PERSIST_PATH):
                 return {}
             with open(_PERSIST_PATH, "r") as f:
-                return json.load(f)
+                data = json.load(f)
+                return data if isinstance(data, dict) else {}
         except ValueError as e:
             corrupt = _PERSIST_PATH + ".corrupt"
             try:
@@ -2050,21 +2000,33 @@ class EVChargerControl(hass.Hass):
         except Exception as e:
             self.log(f"Blad zapisu persistent: {e}", level="WARNING")
 
-    def _save_persistent(self, key, value):
-        self._save_persistent_many({key: value})
+    def _flush_persistent(self):
+        """Zapisz zaległe zmiany z cache na dysk (np. na końcu sesji)."""
+        if self._persist_dirty_iters > 0:
+            self._write_persistent_file(self._persist_cache)
+            self._persist_dirty_iters = 0
 
-    def _save_persistent_many(self, updates):
-        """Kilka kluczy w jednym read-modify-write (mniej I/O w pętli 30 s)."""
-        data = self._read_persistent_file()
-        data.update(updates)
-        self._write_persistent_file(data)
+    def _save_persistent(self, key, value):
+        self._save_persistent_many({key: value}, flush=True)
+
+    def _save_persistent_many(self, updates, flush=True):
+        """Zaktualizuj cache w RAM i zapisz na dysk (natychmiast lub co N iteracji)."""
+        self._persist_cache.update(updates)
+        if flush:
+            self._write_persistent_file(self._persist_cache)
+            self._persist_dirty_iters = 0
+        else:
+            self._persist_dirty_iters += 1
+            if self._persist_dirty_iters >= PERSIST_FLUSH_ITERS:
+                self._write_persistent_file(self._persist_cache)
+                self._persist_dirty_iters = 0
 
     def _load_persistent(self, key, default):
         try:
-            return float(self._read_persistent_file().get(key, default))
+            return float(self._persist_cache.get(key, default))
         except (TypeError, ValueError):
             return default
 
     def _load_persistent_raw(self, key, default):
         """Jak _load_persistent, ale bez rzutowania na float — dla stringów/list/dictów."""
-        return self._read_persistent_file().get(key, default)
+        return self._persist_cache.get(key, default)

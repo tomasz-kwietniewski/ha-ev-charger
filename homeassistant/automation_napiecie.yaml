@@ -62,14 +62,14 @@ variables:
   # Co jest na której fazie - wg „wypis_obwodow_rozdzielnica.xlsx” (Google Drive Tomasza,
   # odczyt 22.11.2026). Obowiązuje kolumna „Faza”: komentarze „było Lx; podpięto do ... do L2”
   # to dawne przełączenia z elektrykami, które Tomasz cofnął (22.11.2026).
-  # Obwód 19 to już tylko mikrofala; nowy piekarnik jest na L1 gniazda płyty indukcyjnej
+  # Obwód 19 to już tylko mikrofala; piekarnik jest na L1 gniazda płyty indukcyjnej
   # (obwód 42, Tomasz sprawdził 22.11.2026 czujnikiem sensor.pobor_fazy_l1).
   # Pompy ciepła: 28 DUŻA na L2, 29 MAŁA na L3 (opis z rozdzielnicy).
   # L1/L2/L3 z rozdzielnicy = R/S/T w Sofarze - potwierdzone pomiarem 22.11.2026
   # (sensor.pobor_fazy_lx): bojler (27, L1) podbił L1, wyłączenie dużej pompy (28, L2) zbiło L2,
   # a wyłączenie małej pompy (29, L3) zbiło L3.
   odbiorniki: >-
-    {{ {'L1': 'bojler, nowy piekarnik, suszarka, zmywarka, gniazdka w pokojach, oświetlenie zewnętrzne, domofon',
+    {{ {'L1': 'bojler, piekarnik, suszarka, zmywarka, gniazdka w pokojach, oświetlenie zewnętrzne, domofon',
         'L2': 'duża pompa ciepła, rekuperacja, lodówka z okapem, mikrofala, pralka w dużej łazience, łazienka, strych, część oświetlenia parteru',
         'L3': 'mała pompa ciepła, pralka w pomieszczeniu technicznym, kuchnia nad blatem, jadalnia, salon TV, multimedia, sypialnia, korytarz z małą łazienką, część oświetlenia parteru'}[faza] }}
   flaga: "input_boolean.napiecie_alarm_{{ faza | lower }}"

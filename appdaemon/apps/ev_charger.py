@@ -238,7 +238,8 @@ G12W_FIXED_HOLIDAYS = ("01-01", "01-06", "05-01", "05-03", "08-15", "11-01",
 
 # --- Ochrona przyłącza przy ładowaniu z sieci (2026-10-22) ---
 # Powód: tryb zimowy dawał stałe 10 A (6,9 kW) bez patrzenia na dom. Zimą
-# w nocy falownik ładuje magazyn z sieci (ToU 22-6, 2,3 kW; 13-15, 4 kW),
+# w nocy falownik ładuje magazyn z sieci (ToU od 18.12.2026: 22-6 1,8 kW, 13-15 pn-pt 5 kW;
+# reguły są w falowniku, opis w README, sekcja „Magazyn domowy zimą”),
 # a pompy ciepła przy mrozie biorą kilka kW - razem łatwo wyjść ponad 11 kW.
 # Pompy są jednofazowe, więc pilnujemy też najbardziej obciążonej fazy.
 GRID_LIMIT_W          = 11000   # [W] moc przyłączeniowa

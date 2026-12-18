@@ -23,6 +23,16 @@ Tryby sprawdzane są w kolejności od góry. Wyłącznik automatyki ma pierwsze�
 
 **Ochrona przyłącza.** W trybach ładujących z sieci (`EMERGENCY`, `NEGATIVE_PRICE`, `WINTER_NIGHT`) prąd z tabeli jest tylko pułapem. Skrypt odejmuje od 11 kW (z zapasem 0,5 kW) to, co bierze dom bez auta, razem z ładowaniem magazynu z sieci, a na najbardziej obciążonej fazie (prądy PCC z falownika) pilnuje 16A z zapasem 1A. W dół schodzi od razu, w górę po minucie potwierdzenia. Gdy na auto nie zostaje minimum 6A, ładowanie staje (`GRID_LIMIT`). Przez 4 minuty po START, także gdy wallbox zacznie ładować sam po włożeniu kabla, prąd wynika z zapasu sprzed startu, bo wallbox zgłasza moc z opóźnieniem; realne przekroczenie limitu dalej schodzi do minimum od razu.
 
+**Magazyn domowy zimą - reguły falownika.** Ładowanie magazynu z sieci nie jest w tym repo: ustawia je falownik w trybie Time of Use (reguły na wyświetlaczu, Home Assistant ich nie zmienia). Od 18.12.2026:
+
+| Godziny | Moc ładowania magazynu | Dni | Okres |
+|---|---:|---|---|
+| 22-6 | 1800 W | wszystkie | 1.10-31.03 |
+| 13-15 | 5000 W | pn-pt | 1.10-31.03 |
+| 6-22 | 1000 W (magazyn stoi pełny) | so, nd | 1.11-28.02 |
+
+W oknie reguły falownik ładuje do 100%, a potem magazyn stoi i nie oddaje prądu. Dla auta oznacza to, że w weekendy od listopada do lutego ładuje się ono prosto z sieci, a magazyn zostaje pełny na poniedziałek. W dzień roboczy w 13-15 ładowanie magazynu zajmuje część przyłącza i ogranicznik przycina auto, nie magazyn. Skrypt niczego tu nie zakłada na sztywno, bo zapas przyłącza liczy z pomiarów. Uzasadnienie wartości z danych zużycia jest w osobnym, prywatnym repo z analizami energii.
+
 ### Sterowanie ręczne - wyłącznik automatyki
 
 Jesienią, przy słabym słońcu, auto trzeba czasem po prostu naładować. Tryb awaryjny tego nie załatwia, gdy magazyn domowy ma mniej niż 20% (skrypt chroni go przed drenażem), a ładowanie uruchomione ręcznie ze Smart Life skrypt zatrzymywał STOPem w ciągu 30 sekund. Dlatego jest wyłącznik:

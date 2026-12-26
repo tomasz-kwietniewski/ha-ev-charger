@@ -217,6 +217,10 @@ Przy zaniku sieci przełącznik Encor SwitchBox przepina dom na falownik i w dom
 
 Automatyzacja `falownik_przeciazenie` ostrzega przy `ID110` albo gdy faza na wyjściu LOAD przekracza 3200 W przez minutę (najwyżej raz na 30 min, nie w godz. 23-6). Przy `ID111` i `ID112` wysyła push zawsze. Moc pochodzi z `sensor.sofar_logger_activepower_load_r/s/t_eps`, bo `sensor.pobor_fazy_*` liczy też ładowarkę auta. Kody zdarzeń zapisuje recorder.
 
+### Odciążenie L1 bojlerem (`automation_bojler_odciazenie.yaml`)
+
+Bojler (ok. 1460 W, faza L1) stoi na gniazdku Wi-Fi Tuya, więc HA może go wyłączyć, zanim falownik odetnie dom. `bojler_odciazenie` wyłącza gniazdko, gdy L1 ma ponad 3200 W przez 10 s, od razu ponad 3800 W albo przy `ID110` z L1 ponad 3000 W. Robi to także wtedy, gdy bojler nie grzeje, bo jego termostat mógłby się włączyć w trakcie. `bojler_wznowienie` włącza go po 10 minutach L1 poniżej 1600 W. Bojler wyłączony ręcznie zostaje wyłączony (flaga `input_boolean.bojler_wylaczony_przez_ha`). Po 3 godzinach bez włączenia przychodzi push. Sterowanie wymaga internetu (chmura Tuya), a przy nagłym dużym skoku może nie zdążyć.
+
 ### Archiwum powiadomień (`script_powiadomienie.yaml`)
 
 Kliknięcie w powiadomienie na Androidzie otwiera aplikację HA i treść znika z telefonu. Dlatego wszystkie pushe (alarmy napięcia i braku sieci, szambo, watchdog falownika, powiadomienia o energii, a z AppDaemona alarmy ładowarki: `NOTIFY_SERVICE = "script/powiadomienie"` z zapasem `notify/notify`) idą przez wspólny skrypt `script.powiadomienie`: każdy push trafia też do dziennika HA (`logbook.log` na `input_text.archiwum_powiadomien`), a kliknięcie otwiera widok z kartą dziennika z 30 dni (`clickAction`).

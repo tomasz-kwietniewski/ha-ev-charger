@@ -1,0 +1,141 @@
+# Odciążenie fazy L1: HA wyłącza bojler gniazdkiem Wi-Fi, zanim falownik odetnie cały dom.
+#
+# 26.12.2026 L1 skoczyła z 3,7 na 4,9 kW i po ok. 10 s zgasł dom (automation_falownik_przeciazenie.yaml).
+# Bojler bierze ok. 1460 W (pomiar gniazdka 26.12.2026), a jego termostat włącza się sam,
+# także w trakcie pracy piekarnika i zmywarki. Dlatego gniazdko wyłączamy przy dużym obciążeniu
+# również wtedy, gdy bojler akurat nie grzeje.
+#
+# - wyłączenie: L1 > 3200 W przez 10 s, L1 > 3800 W od razu, albo ID110 przy L1 > 3000 W;
+# - włączenie: L1 < 1600 W nieprzerwanie przez 10 min (1600 + 1460 W mieści się poniżej 3200 W);
+# - bojler wyłączony ręcznie zostaje wyłączony: HA włącza go tylko, gdy sam go wyłączył
+#   (flaga input_boolean.bojler_wylaczony_przez_ha, utworzona przez WebSocket);
+# - po 3 h bez warunków do włączenia: push. HA nie włącza wtedy na siłę, bo L1 nadal jest obciążona.
+# Wyłączenia i włączenia trafiają do dziennika w /lovelace/powiadomienia, bez pusha.
+#
+# Sterowanie idzie przez chmurę Tuya, więc wymaga internetu. Odczyt L1 jest co ok. 6 s,
+# więc przy nagłym dużym skoku odciążenie może nie zdążyć.
+#
+# Wdrożenie: POST /api/config/automation/config/<id> (każda pozycja listy osobno, treść jako JSON).
+- id: bojler_odciazenie
+  alias: "Bojler - wyłączenie przy przeciążeniu L1"
+  description: >-
+    Wyłącza gniazdko bojlera, gdy faza L1 zbliża się do limitu falownika. Pilnuje też flagi
+    i wysyła push, gdy bojler jest wyłączony od 3 godzin.
+  mode: queued
+  max: 10
+  triggers:
+    - trigger: numeric_state
+      entity_id: sensor.sofar_logger_activepower_load_r_eps
+      above: 3200
+      for:
+        seconds: 10
+      id: odciaz
+    - trigger: numeric_state
+      entity_id: sensor.sofar_logger_activepower_load_r_eps
+      above: 3800
+      id: odciaz
+    - trigger: state
+      entity_id: sensor.sofar_logger_device_fault
+      to: "ID110 Overload protection 1"
+      id: odciaz_id110
+    - trigger: state
+      entity_id: switch.bojler_switch_1
+      to: "on"
+      id: wlaczony
+    - trigger: state
+      entity_id: input_boolean.bojler_wylaczony_przez_ha
+      to: "on"
+      for:
+        hours: 3
+      id: dlugo
+  actions:
+    - choose:
+        - conditions:
+            - condition: template
+              value_template: >-
+                {{ trigger.id == 'odciaz'
+                   or (trigger.id == 'odciaz_id110'
+                       and states('sensor.sofar_logger_activepower_load_r_eps') | float(0) > 3000) }}
+            - condition: state
+              entity_id: switch.bojler_switch_1
+              state: "on"
+          sequence:
+            - variables:
+                l1: "{{ states('sensor.sofar_logger_activepower_load_r_eps') | float(0) }}"
+            - action: switch.turn_off
+              continue_on_error: true
+              target:
+                entity_id: switch.bojler_switch_1
+            - wait_template: "{{ is_state('switch.bojler_switch_1', 'off') }}"
+              timeout:
+                seconds: 15
+            - if:
+                - condition: state
+                  entity_id: switch.bojler_switch_1
+                  state: "off"
+              then:
+                - action: input_boolean.turn_on
+                  target:
+                    entity_id: input_boolean.bojler_wylaczony_przez_ha
+                - action: logbook.log
+                  data:
+                    name: "Bojler wyłączony na czas przeciążenia"
+                    message: >-
+                      Faza L1 miała {{ '%.1f' | format(l1 / 1000) | replace('.', ',') }} kW.
+                      Bojler włączy się sam, gdy L1 będzie poniżej 1,6 kW przez 10 minut.
+                    entity_id: input_text.archiwum_powiadomien
+        - conditions:
+            - condition: trigger
+              id: wlaczony
+          sequence:
+            - action: input_boolean.turn_off
+              target:
+                entity_id: input_boolean.bojler_wylaczony_przez_ha
+        - conditions:
+            - condition: trigger
+              id: dlugo
+          sequence:
+            - action: script.powiadomienie
+              data:
+                tytul: "Bojler wyłączony od 3 godzin"
+                tresc: >-
+                  Faza L1 jest cały czas obciążona, więc bojler się jeszcze nie włączył. Jeśli brakuje
+                  ciepłej wody, wyłącz piekarnik albo zmywarkę i włącz bojler ręcznie w Smart Life.
+                odbiorcy:
+                  - mobile_app_tomek_vivo_x300_pro
+                tag: bojler_odciazenie
+                kanal: Przeciążenie falownika
+                ikona: mdi:water-boiler-off
+
+# Sprawdzanie co minutę zamiast wyzwalacza z `for`, żeby restart HA w trakcie nie zostawił
+# bojlera wyłączonego. Brak odczytu L1 liczy się jak duże obciążenie.
+- id: bojler_wznowienie
+  alias: "Bojler - włączenie po przeciążeniu L1"
+  description: "Włącza bojler wyłączony przez HA, gdy L1 jest poniżej 1,6 kW przez 10 minut."
+  mode: single
+  max_exceeded: silent
+  triggers:
+    - trigger: time_pattern
+      minutes: "/1"
+  conditions:
+    - condition: state
+      entity_id: input_boolean.bojler_wylaczony_przez_ha
+      state: "on"
+    - condition: template
+      value_template: "{{ states('sensor.sofar_logger_activepower_load_r_eps') | float(9999) < 1600 }}"
+  actions:
+    - wait_template: >-
+        {{ states('sensor.sofar_logger_activepower_load_r_eps') | float(9999) >= 1600
+           or is_state('input_boolean.bojler_wylaczony_przez_ha', 'off') }}
+      timeout:
+        minutes: 10
+    - condition: template
+      value_template: "{{ not wait.completed }}"
+    - action: switch.turn_on
+      target:
+        entity_id: switch.bojler_switch_1
+    - action: logbook.log
+      data:
+        name: "Bojler włączony ponownie"
+        message: "Faza L1 jest od 10 minut poniżej 1,6 kW."
+        entity_id: input_text.archiwum_powiadomien

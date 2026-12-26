@@ -1,4 +1,4 @@
-# Przeciążenie wyjścia falownika na dom - push na vivo Tomka.
+# Przeciążenie wyjścia falownika na dom - push na telefony Tomasza i Oli.
 #
 # 26.12.2026 o 15:28 i 15:34 zgasł cały dom, choć sieć była, a bezpieczniki zostały w górze.
 # Na fazie L1 pracowały naraz duże urządzenia. Historia zdarzeń falownika: ID111 o 15:28
@@ -58,8 +58,8 @@ variables:
   faza: "{{ (moce | dictsort(false, 'value') | last)[0] }}"
   duze: >-
     {{ {'L1': 'bojler, piekarnik, zmywarka',
-        'L2': 'duża pompa ciepła, pralka i suszarka, mikrofala',
-        'L3': 'mała pompa ciepła, gniazdka nad blatem w kuchni'}[faza] }}
+        'L2': 'duża pompa ciepła, płyta indukcyjna, pralka i suszarka, mikrofala',
+        'L3': 'mała pompa ciepła, płyta indukcyjna, gniazdka nad blatem w kuchni'}[faza] }}
   opis: >-
     {% for f in ['L1', 'L2', 'L3'] %}{{ f }} {{ '%.1f' | format(moce[f] / 1000) | replace('.', ',') }} kW{{ ', ' if not loop.last }}{% endfor %}
 actions:
@@ -75,6 +75,7 @@ actions:
         bo falownik może odciąć cały dom. Teraz: {{ opis }}.{% endif %}
       odbiorcy:
         - mobile_app_tomek_vivo_x300_pro
+        - mobile_app_ola_pixel_10_pro
       tag: falownik_przeciazenie
       kanal: Przeciążenie falownika
       ikona: mdi:flash-alert

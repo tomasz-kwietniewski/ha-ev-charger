@@ -14,7 +14,7 @@
 # input_boolean.napiecie_alarm_l1/l2/l3 (tworzone przez UI/WebSocket, nie YAML).
 #
 # Zanik sieci ma osobny, pewniejszy alarm siec_eps (stan falownika „Emergency power supply”,
-# push na oba telefony). Gdy falownik jest już na zasilaniu awaryjnym, ten alarm nie wysyła
+# push na telefon). Gdy falownik jest już na zasilaniu awaryjnym, ten alarm nie wysyła
 # własnego „Brak prądu z sieci” ani „Prąd z sieci wrócił”; robi to tylko wtedy, gdy napięcie
 # zniknęło, a falownik stanu awaryjnego nie zgłosił (flaga input_boolean.napiecie_brak_pradu_push).
 # Wysyłka przez script.powiadomienie: wpis w dzienniku HA i klik otwiera /lovelace/powiadomienia.
@@ -65,13 +65,15 @@ variables:
   # Obwód 19 to już tylko mikrofala; piekarnik jest na L1 gniazda płyty indukcyjnej
   # (obwód 42, Tomasz sprawdził 22.11.2026 czujnikiem sensor.pobor_fazy_l1).
   # Pompy ciepła: 28 DUŻA na L2, 29 MAŁA na L3 (opis z rozdzielnicy).
+  # Obwody 30 (L1) i 26 (L3) to gniazdka w pom. technicznym na drobne urządzenia; pralka i suszarka
+  # stoją w dużej łazience (31, L2) - Tomasz 26.12.2026.
   # L1/L2/L3 z rozdzielnicy = R/S/T w Sofarze - potwierdzone pomiarem 22.11.2026
   # (sensor.pobor_fazy_lx): bojler (27, L1) podbił L1, wyłączenie dużej pompy (28, L2) zbiło L2,
   # a wyłączenie małej pompy (29, L3) zbiło L3.
   odbiorniki: >-
-    {{ {'L1': 'bojler, piekarnik, suszarka, zmywarka, gniazdka w pokojach, oświetlenie zewnętrzne, domofon',
-        'L2': 'duża pompa ciepła, rekuperacja, lodówka z okapem, mikrofala, pralka w dużej łazience, łazienka, strych, część oświetlenia parteru',
-        'L3': 'mała pompa ciepła, pralka w pomieszczeniu technicznym, kuchnia nad blatem, jadalnia, salon TV, multimedia, sypialnia, korytarz z małą łazienką, część oświetlenia parteru'}[faza] }}
+    {{ {'L1': 'bojler, piekarnik, zmywarka, gniazdka w pokojach, gniazdko w pomieszczeniu technicznym, oświetlenie zewnętrzne, domofon',
+        'L2': 'duża pompa ciepła, rekuperacja, lodówka z okapem, mikrofala, pralka i suszarka w dużej łazience, łazienka, strych, część oświetlenia parteru',
+        'L3': 'mała pompa ciepła, gniazdko w pomieszczeniu technicznym, kuchnia nad blatem, jadalnia, salon TV, multimedia, sypialnia, korytarz z małą łazienką, część oświetlenia parteru'}[faza] }}
   flaga: "input_boolean.napiecie_alarm_{{ faza | lower }}"
   flagi:
     - input_boolean.napiecie_alarm_l1

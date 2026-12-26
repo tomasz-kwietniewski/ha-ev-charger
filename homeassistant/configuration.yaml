@@ -59,6 +59,12 @@ recorder:
       - sensor.pobor_fazy_l3
       # Brak prądu z sieci i archiwum powiadomień (widok Powiadomienia = dziennik tej encji)
       - sensor.sofar_logger_inverter_status
+      # Przeciążenia falownika: kod zdarzenia (zostaje na stałe) i moc faz na wyjściu LOAD
+      # (bez auta; surowe stany przycina do 14 dni recorder_przytnij_fazy)
+      - sensor.sofar_logger_device_fault
+      - sensor.sofar_logger_activepower_load_r_eps
+      - sensor.sofar_logger_activepower_load_s_eps
+      - sensor.sofar_logger_activepower_load_t_eps
       - input_boolean.brak_sieci
       - input_text.archiwum_powiadomien
 

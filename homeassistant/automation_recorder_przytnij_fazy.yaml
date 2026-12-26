@@ -1,6 +1,6 @@
 # Przycinanie surowej historii napięcia i poboru na fazach do 14 dni.
-# Recorder trzyma wszystko 3650 dni (szambo, archiwum energii), a te sześć czujników
-# zmienia się co ~6 s: bez przycinania to ok. 20 MB bazy na dobę. Statystyki długoterminowe
+# Recorder trzyma wszystko 3650 dni (szambo, archiwum energii), a te dziewięć czujników
+# zmienia się co ~6 s: bez przycinania to ok. 30 MB bazy na dobę. Statystyki długoterminowe
 # (5-min i godzinowe średnie, min, max) recorder.purge_entities zostawia, więc wykresy
 # z dłuższego okresu dalej działają, tylko z mniejszą rozdzielczością.
 #
@@ -23,5 +23,8 @@ actions:
         - sensor.pobor_fazy_l1
         - sensor.pobor_fazy_l2
         - sensor.pobor_fazy_l3
+        - sensor.sofar_logger_activepower_load_r_eps
+        - sensor.sofar_logger_activepower_load_s_eps
+        - sensor.sofar_logger_activepower_load_t_eps
     data:
       keep_days: 14

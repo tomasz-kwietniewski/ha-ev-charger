@@ -185,14 +185,15 @@ HEALTH_NOTIFY_ID = "ev_charger_awaria"
 # (u nas dwa) — i tak ma być, decyzja Tomka 2026-08-20: im więcej par oczu, tym
 # mniejsza szansa, że awaria znów przeleży dobę. Gdyby kiedyś miało trafiać
 # tylko do jednej osoby, dostępne są też usługi per urządzenie:
-# notify/mobile_app_tomek_vivo_x300_pro, notify/mobile_app_ola_samsung_s23.
+# notify/mobile_app_tomek_vivo_x300_pro.
 # Od 2026-11-22 push idzie przez script.powiadomienie (homeassistant/script_powiadomienie.yaml):
 # wpis w dzienniku HA (widok „Powiadomienia”) i klik w push otwiera to archiwum, bo zwykły
-# klik w Androidzie otwierał HA i treść ginęła. Odbiorcy jak wcześniej: oba telefony.
+# klik w Androidzie otwierał HA i treść ginęła. Od 2026-12-26 tylko telefon Tomka: stary
+# telefon Oli usunięty na prośbę Tomka.
 # Gdy skryptu nie ma albo wywołanie padnie, zapas: bezpośrednio notify/notify.
 NOTIFY_SERVICE = "script/powiadomienie"
 NOTIFY_FALLBACK_SERVICE = "notify/notify"
-NOTIFY_ODBIORCY = ["mobile_app_tomek_vivo_x300_pro", "mobile_app_ola_samsung_s23"]
+NOTIFY_ODBIORCY = ["mobile_app_tomek_vivo_x300_pro"]
 
 # Tryby, w których skrypt świadomie chce ładować.
 ACTIVE_CHARGING_MODES = ("SOLAR", "EMERGENCY", "NEGATIVE_PRICE", "WINTER_NIGHT")

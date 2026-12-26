@@ -1,0 +1,80 @@
+# Przeciążenie wyjścia falownika na dom - push na vivo Tomka.
+#
+# 26.12.2026 o 15:28 i 15:34 zgasł cały dom, choć sieć była, a bezpieczniki zostały w górze.
+# Na fazie L1 pracowały naraz duże urządzenia. Historia zdarzeń falownika: ID111 o 15:28
+# i ID112 o 15:34 (minuty wybić), a ID110 kilka razy wcześniej, bez gaszenia domu.
+# Dom jest zasilany przez wyjście LOAD falownika także przy pracy z siecią, więc obowiązuje
+# limit tego wyjścia: HYD 8KTL-3PH ma 11,6 A na fazę, maks. 12,8 A (instrukcja V13.2, s. 119).
+#
+# - ostrzeżenie: ID110 albo faza na wyjściu LOAD powyżej 3200 W przez 60 s (ID110 z 24-26.12
+#   pojawiało się przy 3,2-3,8 kW na L1). Najwyżej raz na 30 min i nie w godz. 23-6;
+# - odcięcie: ID111 albo ID112 - push zawsze.
+# Moc bierzemy z activepower_load_x_eps, a nie z sensor.pobor_fazy_lx, bo tamten liczy też
+# ładowarkę auta, która nie idzie przez wyjście LOAD.
+#
+# Historia: sensor.sofar_logger_device_fault i moce LOAD są w recorderze (configuration.yaml),
+# zdarzenia widać w /lovelace/powiadomienia.
+#
+# Wdrożenie: POST /api/config/automation/config/falownik_przeciazenie (treść jako JSON).
+id: falownik_przeciazenie
+alias: "Falownik - przeciążenie wyjścia na dom"
+description: >-
+  Push, gdy falownik zgłasza przeciążenie (ID110) albo faza domu jest powyżej 3,2 kW
+  przez minutę, oraz gdy falownik odciął dom (ID111, ID112).
+mode: queued
+max: 10
+triggers:
+  - trigger: state
+    entity_id: sensor.sofar_logger_device_fault
+    to:
+      - "ID111 Overload protection 2"
+      - "ID112 Overload protection 3"
+    id: odciecie
+  - trigger: state
+    entity_id: sensor.sofar_logger_device_fault
+    to: "ID110 Overload protection 1"
+    id: ostrzezenie
+  - trigger: numeric_state
+    entity_id:
+      - sensor.sofar_logger_activepower_load_r_eps
+      - sensor.sofar_logger_activepower_load_s_eps
+      - sensor.sofar_logger_activepower_load_t_eps
+    above: 3200
+    for:
+      seconds: 60
+    id: ostrzezenie
+conditions:
+  - condition: template
+    value_template: >-
+      {% set ost = this.attributes.last_triggered %}
+      {{ trigger.id == 'odciecie'
+         or (6 <= now().hour < 23
+             and (ost is none or (now() - ost).total_seconds() > 1800)) }}
+variables:
+  moce:
+    L1: "{{ states('sensor.sofar_logger_activepower_load_r_eps') | float(0) }}"
+    L2: "{{ states('sensor.sofar_logger_activepower_load_s_eps') | float(0) }}"
+    L3: "{{ states('sensor.sofar_logger_activepower_load_t_eps') | float(0) }}"
+  faza: "{{ (moce | dictsort(false, 'value') | last)[0] }}"
+  duze: >-
+    {{ {'L1': 'bojler, piekarnik, zmywarka',
+        'L2': 'duża pompa ciepła, pralka i suszarka, mikrofala',
+        'L3': 'mała pompa ciepła, gniazdka nad blatem w kuchni'}[faza] }}
+  opis: >-
+    {% for f in ['L1', 'L2', 'L3'] %}{{ f }} {{ '%.1f' | format(moce[f] / 1000) | replace('.', ',') }} kW{{ ', ' if not loop.last }}{% endfor %}
+actions:
+  - action: script.powiadomienie
+    data:
+      tytul: >-
+        {% if trigger.id == 'odciecie' %}Falownik odciął prąd w domu - przeciążenie
+        {% else %}Faza {{ faza }} mocno obciążona{% endif %}
+      tresc: >-
+        {% if trigger.id == 'odciecie' %}Wyłącz część dużych urządzeń (na L1: bojler, piekarnik, zmywarka).
+        26.12 prąd wrócił sam po 1-3 minutach. Kod: {{ trigger.to_state.state }}.
+        {% else %}Nie włączaj teraz kolejnego dużego urządzenia na {{ faza }} ({{ duze }}),
+        bo falownik może odciąć cały dom. Teraz: {{ opis }}.{% endif %}
+      odbiorcy:
+        - mobile_app_tomek_vivo_x300_pro
+      tag: falownik_przeciazenie
+      kanal: Przeciążenie falownika
+      ikona: mdi:flash-alert

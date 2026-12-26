@@ -14,7 +14,7 @@
 # input_boolean.napiecie_alarm_l1/l2/l3 (tworzone przez UI/WebSocket, nie YAML).
 #
 # Zanik sieci ma osobny, pewniejszy alarm siec_eps (stan falownika „Emergency power supply”,
-# push na oba telefony). Gdy falownik jest już na zasilaniu awaryjnym, ten alarm nie wysyła
+# push na telefon). Gdy falownik jest już na zasilaniu awaryjnym, ten alarm nie wysyła
 # własnego „Brak prądu z sieci” ani „Prąd z sieci wrócił”; robi to tylko wtedy, gdy napięcie
 # zniknęło, a falownik stanu awaryjnego nie zgłosił (flaga input_boolean.napiecie_brak_pradu_push).
 # Wysyłka przez script.powiadomienie: wpis w dzienniku HA i klik otwiera /lovelace/powiadomienia.

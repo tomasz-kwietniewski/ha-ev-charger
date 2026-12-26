@@ -103,8 +103,8 @@ WATCHDOG_OK = (
     "{{ states('sensor.sofar_logger_battery') not in ['unavailable', 'unknown']"
     " and iv is not none and (now() - iv.last_updated).total_seconds() < 60 }}"
 )
-# Od 22.11.2026 przez script.powiadomienie (archiwum w dzienniku HA); od 26.12.2026 tylko telefon Tomka.
-WATCHDOG_PUSH = {"odbiorcy": ["mobile_app_tomek_vivo_x300_pro"],
+# Od 22.11.2026 przez script.powiadomienie (archiwum w dzienniku HA); telefony Tomka i Oli.
+WATCHDOG_PUSH = {"odbiorcy": ["mobile_app_tomek_vivo_x300_pro", "mobile_app_ola_pixel_10_pro"],
                  "tag": "sofar_watchdog", "kanal": "Falownik", "ikona": "mdi:solar-power-variant"}
 WATCHDOG = {
     "id": WATCHDOG_ID,

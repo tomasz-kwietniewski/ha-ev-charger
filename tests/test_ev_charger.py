@@ -925,7 +925,7 @@ def _pushes(c):
 
 def test_push_goes_through_archive_script():
     """Push idzie przez script.powiadomienie (archiwum w dzienniku HA, klik otwiera
-    widok Powiadomienia), na telefon Tomka."""
+    widok Powiadomienia), na telefony Tomka i Oli."""
     c = make_ctrl()
     c._notify_push("EV: test", "treść testowa")
     assert c.service_calls == [(ev.NOTIFY_SERVICE, {
@@ -933,7 +933,7 @@ def test_push_goes_through_archive_script():
         "odbiorcy": ev.NOTIFY_ODBIORCY, "tag": "ev_ladowarka",
         "kanal": "Ładowarka EV", "ikona": "mdi:ev-station"})]
     assert ev.NOTIFY_SERVICE == "script/powiadomienie"
-    assert ev.NOTIFY_ODBIORCY == ["mobile_app_tomek_vivo_x300_pro"]
+    assert ev.NOTIFY_ODBIORCY == ["mobile_app_tomek_vivo_x300_pro", "mobile_app_ola_pixel_10_pro"]
 
 
 def test_push_falls_back_to_notify_when_script_fails():

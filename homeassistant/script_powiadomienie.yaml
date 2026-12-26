@@ -11,7 +11,7 @@
 #     data:
 #       tytul: "..."
 #       tresc: "..."
-#       odbiorcy: [mobile_app_tomek_vivo_x300_pro]
+#       odbiorcy: [mobile_app_tomek_vivo_x300_pro, mobile_app_ola_pixel_10_pro]
 #       tag: napiecie            # ten sam tag zastępuje poprzednie powiadomienie na telefonie
 #       kanal: Napięcie sieci    # kanał Androida
 #       ikona: mdi:flash-alert

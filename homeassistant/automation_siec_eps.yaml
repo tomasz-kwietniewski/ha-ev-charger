@@ -1,5 +1,4 @@
-# Brak prądu z sieci - dom na magazynie. Push na telefon Tomasza
-# (stary telefon Oli usunięty 26.12.2026).
+# Brak prądu z sieci - dom na magazynie. Push na telefony Tomasza i Oli.
 # Tomasz 22.11.2026: przy zaniku sieci dom jedzie z magazynu Sofara i w domu tego nie widać,
 # a wtedy warto oszczędzać prąd, żeby magazyn wytrzymał dłużej.
 #
@@ -23,7 +22,7 @@
 id: siec_eps
 alias: "Brak prądu z sieci - dom na magazynie"
 description: >-
-  Push na telefon Tomasza, gdy falownik przechodzi na zasilanie awaryjne
+  Push na telefony Tomasza i Oli, gdy falownik przechodzi na zasilanie awaryjne
   (brak sieci), przy spadku SOC magazynu w trakcie i gdy sieć wraca.
 mode: queued
 max: 10
@@ -85,6 +84,7 @@ actions:
               tresc: "{{ stan }} {{ porada }}"
               odbiorcy: &odbiorcy
                 - mobile_app_tomek_vivo_x300_pro
+                - mobile_app_ola_pixel_10_pro
               tag: siec_eps
               kanal: Brak prądu z sieci
               ikona: mdi:home-battery
